@@ -1,0 +1,346 @@
+"""
+Where Jasmine's voice is synthesized. Every backend has the same contract:
+
+    synthesize_stream(text, emit, cancel)   blocking; calls emit(int16 mono PCM bytes @ 24 kHz)
+                                            for every ~0.3 s of audio as soon as it is decoded
+    set_voice(path, text)                   condition every utterance on this reference clip
+    info() / close()
+
+LocalTTS runs CSM-1B on this machine's GPU. RemoteTTS streams it from a GPU worker (gpu_worker.py)
+running anywhere: a cloud GPU, a gaming PC in the next room, a server in a closet. Nothing here
+imports torch at module load, so a laptop that uses a remote worker never needs it installed.
+"""
+
+import base64
+import gc
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import time
+from typing import Optional
+
+import requests
+
+from core.config import get_env
+
+_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+SAMPLE_RATE = 24000
+MAX_VOICE_SECONDS = 30
+MAX_VOICE_UPLOAD_BYTES = 16 * 1024 * 1024
+
+
+class TTSError(RuntimeError):
+    """A failure with a message a non-technical person can act on (`hint` says how to fix it)."""
+
+    def __init__(self, message: str, hint: str = ""):
+        super().__init__(message)
+        self.hint = hint
+
+
+def default_voice():
+    """(wav, transcript) of the bundled persona seed, or None if it isn't there."""
+    wav = os.path.join(_ROOT, "persona", "jasmine.wav")
+    if not os.path.isfile(wav):
+        return None
+    txt = os.path.join(_ROOT, "persona", "jasmine.txt")
+    text = None
+    if os.path.isfile(txt):
+        with open(txt, "r", encoding="utf-8") as f:
+            text = f.read().strip() or None
+    return wav, text
+
+
+_gpu_cache = None
+
+
+def detect_gpus():
+    """NVIDIA GPUs on this machine via nvidia-smi (no torch import). [] if none. Cached."""
+    global _gpu_cache
+    if _gpu_cache is not None:
+        return _gpu_cache
+    gpus = []
+    exe = shutil.which("nvidia-smi")
+    if exe:
+        try:
+            out = subprocess.run([exe, "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+                                 capture_output=True, text=True, timeout=5).stdout
+            for line in out.strip().splitlines():
+                name, _, mem = line.partition(",")
+                if name.strip():
+                    gpus.append({"name": name.strip(), "vram_gb": round(float(mem.strip() or 0) / 1024, 1)})
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    _gpu_cache = gpus
+    return gpus
+
+
+def prepare_clip(path: str) -> str:
+    """
+    CSM expects a 24 kHz mono reference. Convert anything else (44.1 kHz, stereo, too long) into a
+    cached copy and return its path; return `path` unchanged when it already fits.
+    """
+    import soundfile as sf
+
+    info = sf.info(path)
+    if info.samplerate == SAMPLE_RATE and info.channels == 1 and info.duration <= MAX_VOICE_SECONDS:
+        return path
+    st = os.stat(path)
+    key = hashlib.sha1(f"{os.path.abspath(path)}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:16]
+    out_dir = os.path.join(_ROOT, "data", "voice_cache")
+    out = os.path.join(out_dir, f"{key}.wav")
+    if os.path.isfile(out):
+        return out
+    data, sr = sf.read(path, dtype="float32", always_2d=True)
+    mono = data.mean(axis=1)[: int(sr * MAX_VOICE_SECONDS)]
+    if sr != SAMPLE_RATE:
+        import torch
+        import torchaudio.functional as AF
+        mono = AF.resample(torch.from_numpy(mono), sr, SAMPLE_RATE).numpy()
+    os.makedirs(out_dir, exist_ok=True)
+    sf.write(out, mono, SAMPLE_RATE)
+    return out
+
+
+def _explain_load_error(e: Exception) -> TTSError:
+    low = str(e).lower()
+    if any(s in low for s in ("gated", "401", "403", "access to model", "restricted", "authorized", "token")):
+        return TTSError(
+            "Hugging Face needs your OK before it will download the voice model (sesame/csm-1b).",
+            "Accept the terms at https://huggingface.co/sesame/csm-1b, create a Read token at "
+            "https://huggingface.co/settings/tokens, and paste it in Settings > Voice.")
+    if "out of memory" in low:
+        return TTSError("Your GPU ran out of memory while loading the voice model.",
+                        "Close other GPU-heavy apps (games, other AI tools) and retry, or use a Cloud GPU.")
+    if any(s in low for s in ("connection", "resolve", "offline", "timed out", "max retries")):
+        return TTSError("Couldn't download the voice model.",
+                        "Check your internet connection. The first run downloads a few GB, later starts are offline.")
+    return TTSError(f"The voice model failed to load: {str(e)[:200]}", "The server window has the full error.")
+
+
+class LocalTTS:
+    """CSM-1B on this machine, streamed at the codec-frame level (see audio/csm_stream.py)."""
+
+    kind = "local"
+
+    def __init__(self, device: str = "cuda", voice=None, progress=None,
+                 checkpoint: str = os.path.join(_ROOT, "checkpoints", "jacobi_head.pt")):
+        say = progress or (lambda msg: None)
+        try:
+            import torch
+        except ImportError:
+            raise TTSError("The voice engine isn't installed on this computer.",
+                           "Re-run start.bat / start.sh on a machine with an NVIDIA GPU, or switch "
+                           "Voice to Cloud GPU or Browser voice in Settings.") from None
+        if device.startswith("cuda") and not torch.cuda.is_available():
+            raise TTSError("No usable NVIDIA GPU was found on this computer.",
+                           "Switch Voice to Cloud GPU or Browser voice in Settings. If you do have an "
+                           "NVIDIA card, update its driver and re-run the start script.")
+        os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "max_split_size_mb:128")
+        from audio.model import CSMAudioGenerator
+
+        self.device = device
+        say("Loading the voice model onto your GPU (the first run downloads a few GB)...")
+        try:
+            self.csm = CSMAudioGenerator("sesame/csm-1b", device=device)
+        except Exception as e:
+            raise _explain_load_error(e) from e
+
+        if device.startswith("cuda"):
+            if get_env("JASMINE_USE_JACOBI") == "1":
+                # The shipped head mispronounces (it produced the same wrong sentence for any input);
+                # keep it opt-in until it is retrained and verified with an STT round-trip.
+                self.csm.apply_jacobi_head(checkpoint)
+            else:
+                self.csm.apply_fast_depth()
+
+        say("Tuning her voice...")
+        self.voice = None
+        self.set_voice(*(voice or (None, None)))
+        say("Warming up...")
+        # Compile/warm kernels now so the first real request isn't slow.
+        self.csm.generate_stream("Ready.", lambda b: None)
+        self._log_vram("after model load")
+
+    def set_voice(self, path: Optional[str], text: Optional[str] = None):
+        """Condition every utterance on this clip (prefilled once). None -> the bundled persona."""
+        if path is None:
+            path, text = default_voice() or (None, None)
+        if path is None:
+            self.csm._default_ref = None
+            self.csm._persona = None
+            self.voice = None
+            return
+        self.csm.set_persona(prepare_clip(path), text)
+        self.voice = (path, text)
+
+    def synthesize_stream(self, text, emit, cancel):
+        t0 = time.time()
+        state = {"first": None, "samples": 0}
+
+        def on_audio(pcm):
+            if state["first"] is None:
+                state["first"] = time.time() - t0
+            state["samples"] += len(pcm) // 2
+            emit(pcm)
+
+        self.csm.generate_stream(text, on_audio, cancel)
+        dur = state["samples"] / SAMPLE_RATE
+        total = time.time() - t0
+        if dur:
+            print(f"[CSM] '{text[:40]}' first audio {state['first']:.2f}s, {dur:.1f}s audio in {total:.2f}s (RTF {total / dur:.2f})")
+
+    def preview(self, text, ref_path, ref_text, emit, cancel=None):
+        """Speak `text` in another voice without touching the live one (its cached prefill stays intact)."""
+        self.csm.generate_stream(text, emit, cancel, reference_audio_path=prepare_clip(ref_path),
+                                 reference_text=ref_text or None)
+
+    def info(self) -> dict:
+        import torch
+        out = {"device": self.device}
+        if self.device.startswith("cuda") and torch.cuda.is_available():
+            idx = torch.device(self.device).index or 0
+            props = torch.cuda.get_device_properties(idx)
+            out.update(gpu=props.name, vram_gb=round(props.total_memory / 1e9, 1),
+                       vram_used_gb=round(torch.cuda.memory_reserved(idx) / 1e9, 1))
+        return out
+
+    def _log_vram(self, label=""):
+        import torch
+        if torch.cuda.is_available():
+            print(f"[VRAM] {label}: {torch.cuda.memory_allocated() / 1e9:.2f}GB allocated / "
+                  f"{torch.cuda.memory_reserved() / 1e9:.2f}GB reserved")
+
+    def close(self):
+        import torch
+        self.csm = None
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+
+def _clip_payload(path: str) -> dict:
+    if os.path.getsize(path) > MAX_VOICE_UPLOAD_BYTES:
+        raise TTSError("That voice clip is too large to upload (16 MB max).", "Use a 5-20 second WAV.")
+    with open(path, "rb") as f:
+        return {"audio_b64": base64.b64encode(f.read()).decode("ascii")}
+
+
+def _ndjson(resp, cancel=None):
+    raw = resp.raw
+    raw.decode_content = True
+    while True:
+        if cancel is not None and cancel.is_set():
+            return
+        line = raw.readline()
+        if not line:
+            return
+        line = line.strip()
+        if line:
+            yield json.loads(line)
+
+
+class RemoteTTS:
+    """A GPU worker (gpu_worker.py) reached over HTTP(S). One request per sentence, audio streamed back."""
+
+    kind = "remote"
+
+    def __init__(self, url: str, token: str):
+        from core.settings import normalize_worker_url
+
+        self.url = normalize_worker_url(url)
+        if not self.url:
+            raise TTSError("Enter your GPU worker's address.", "gpu_worker.py prints it when it starts.")
+        if not token:
+            raise TTSError("Enter your GPU worker's token.", "gpu_worker.py prints it when it starts.")
+        self.token = token
+        self.http = requests.Session()     # keep-alive: one TLS handshake, not one per sentence
+        self.voice = None
+        self.last_info = {}
+
+    def _headers(self):
+        return {"Authorization": f"Bearer {self.token}", "Accept-Encoding": "identity"}
+
+    def _check_status(self, r):
+        if r.status_code == 401:
+            raise TTSError("The GPU worker rejected the token.",
+                           "Copy the token printed by gpu_worker.py (it's also saved in .worker_token on that machine).")
+        if r.status_code == 404:
+            raise TTSError("That address answered, but it isn't a Jasmine GPU worker.",
+                           "Check the address points at the worker's port (8001 by default).")
+        if r.status_code == 503:
+            raise TTSError("The GPU worker is still loading the voice model.", "Give it a minute.")
+        if r.status_code >= 400:
+            raise TTSError(f"The GPU worker returned an error ({r.status_code}).", "Its console has the details.")
+
+    def check(self) -> dict:
+        """GET /v1/info. Raises TTSError; returns the worker's info plus round-trip latency."""
+        t0 = time.time()
+        try:
+            r = requests.get(f"{self.url}/v1/info", headers=self._headers(), timeout=(6, 15))
+        except (requests.ConnectionError, requests.Timeout):
+            raise TTSError(f"Can't reach a GPU worker at {self.url}.",
+                           "Check the address, and that gpu_worker.py is running on the GPU machine "
+                           "(its window prints the exact address to paste).") from None
+        self._check_status(r)
+        try:
+            info = r.json()
+        except ValueError:
+            raise TTSError("That address answered, but it isn't a Jasmine GPU worker.",
+                           "Check the address points at the worker's port (8001 by default).") from None
+        info["latency_ms"] = int((time.time() - t0) * 1000)
+        self.last_info = info
+        return info
+
+    def _stream(self, route, body, emit, cancel):
+        """POST to a streaming route and emit PCM as it arrives. Returns seconds to first audio, or None."""
+        t0, first = time.time(), None
+        try:
+            resp = self.http.post(f"{self.url}{route}", json=body, headers=self._headers(), stream=True, timeout=(6, 60))
+        except (requests.ConnectionError, requests.Timeout):
+            raise TTSError("Lost the connection to the GPU worker.", "Check that it's still running.") from None
+        try:
+            self._check_status(resp)
+            for ev in _ndjson(resp, cancel):
+                kind = ev.get("type")
+                if kind == "audio":
+                    if first is None:
+                        first = time.time() - t0
+                    emit(base64.b64decode(ev["pcm"]))
+                elif kind == "error":
+                    raise TTSError(f"GPU worker: {ev.get('message') or 'synthesis failed'}")
+                elif kind == "done":
+                    break
+        except (requests.ConnectionError, requests.exceptions.ChunkedEncodingError):
+            if cancel is None or not cancel.is_set():
+                raise TTSError("Lost the connection to the GPU worker mid-sentence.", "Check that it's still running.") from None
+        finally:
+            resp.close()       # on barge-in this drops the connection, which cancels work on the worker
+        return first
+
+    def synthesize_stream(self, text, emit, cancel):
+        t0 = time.time()
+        first = self._stream("/v1/tts/stream", {"text": text}, emit, cancel)
+        if first is not None:
+            print(f"[Remote CSM] '{text[:40]}' first audio {first:.2f}s (incl. network), done in {time.time() - t0:.2f}s")
+
+    def preview(self, text, ref_path, ref_text, emit, cancel=None):
+        """Speak `text` in another voice without touching the worker's live voice."""
+        self._stream("/v1/tts/preview", {"text": text, "ref_text": ref_text or "", **_clip_payload(ref_path)}, emit, cancel)
+
+    def set_voice(self, path: Optional[str], text: Optional[str] = None):
+        """Upload the reference clip so the remote voice matches the local one. None -> worker default."""
+        body = {"reset": True} if path is None else {"text": text or "", **_clip_payload(path)}
+        try:
+            r = requests.post(f"{self.url}/v1/voice", json=body, headers=self._headers(), timeout=(6, 180))
+        except (requests.ConnectionError, requests.Timeout):
+            raise TTSError("Couldn't send the voice clip to the GPU worker.", "Check that it's still running.") from None
+        self._check_status(r)
+        self.voice = (path, text) if path else None
+
+    def info(self) -> dict:
+        return dict(self.last_info)
+
+    def close(self):
+        self.http.close()

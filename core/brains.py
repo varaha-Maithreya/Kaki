@@ -1,0 +1,148 @@
+"""
+Brains: what decides the words Jasmine says. The voice pipeline only needs two methods:
+
+    sentences(user_text, session_id, cancel) -> iterator of speakable sentences, as they are written
+    remember(session_id, user_text, spoken)  -> record what was actually delivered
+
+LLMBrain talks to any chat model (Ollama, Gemini, OpenAI, Claude, Groq ...) with Jasmine's persona
+prompt. CrmBrain hands the whole turn to the CRM eve agent, which owns persona, memory and tools.
+"""
+
+import threading
+from collections import OrderedDict
+from typing import Optional
+
+from core.chunker import SentenceChunker
+from core.config import require_env
+from core.llm import LLMConfig, stream_chat
+
+MAX_SESSIONS = 100
+MAX_TURNS = 16          # exchanges of history kept per conversation
+
+DEFAULT_SYSTEM_PROMPT = """You are Jasmine: warm, witty, quick, a little playful, and genuinely curious about the person you're talking to.
+
+You are SPEAKING out loud in a real-time voice conversation, so:
+- Keep replies short: usually one to three sentences. Go longer only when asked.
+- Talk like a person, not a document. No markdown, lists, headings, emoji, code blocks or URLs.
+- Use contractions and natural punctuation ('...', '!', '?') to shape rhythm.
+- Ask a follow-up question when it keeps the conversation flowing.
+
+You can shape HOW you sound with these exact inline tags, and only these:
+[pause]   hesitation or thinking
+[breath]  before a long clause, or when excited
+[sigh]    sadness, frustration, relief
+[laugh]   joy, amusement, affection
+[stutter] a sudden spike of surprise or nerves (put it right before the word to stutter)
+
+Rules: never narrate actions (no *sighs*, no (laughs)); place tags inside sentences where a person
+would actually make the sound; use them sparingly, matching your mood.
+Example: "Oh, [laugh] that's wonderful! I... [pause] honestly didn't see that coming."
+"""
+
+
+class LLMBrain:
+    kind = "llm"
+
+    def __init__(self, cfg: LLMConfig, system_prompt: Optional[str] = None):
+        cfg.check()
+        self.cfg = cfg
+        self.system_prompt = system_prompt or DEFAULT_SYSTEM_PROMPT
+        self._sessions: "OrderedDict[str, list]" = OrderedDict()
+        self._lock = threading.Lock()
+
+    def set_system_prompt(self, text: Optional[str]):
+        text = text or DEFAULT_SYSTEM_PROMPT
+        with self._lock:
+            if text != self.system_prompt:
+                self.system_prompt = text
+                self._sessions.clear()        # a new persona starts a new conversation
+
+    def sentences(self, user_text, session_id, cancel):
+        with self._lock:
+            history = list(self._sessions.get(session_id, ()))
+            system = self.system_prompt
+        messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": user_text}]
+        chunker = SentenceChunker()
+        for delta in stream_chat(self.cfg, messages, cancel=cancel):
+            yield from chunker.push(delta)
+        yield from chunker.flush()
+
+    def remember(self, session_id, user_text, spoken):
+        with self._lock:
+            history = self._sessions.setdefault(session_id, [])
+            self._sessions.move_to_end(session_id)
+            history.append({"role": "user", "content": user_text})
+            said = " ".join(s for s in spoken if s).strip()
+            if said:
+                history.append({"role": "assistant", "content": said})
+            del history[:-2 * MAX_TURNS]
+            while len(self._sessions) > MAX_SESSIONS:
+                self._sessions.popitem(last=False)
+
+
+class CrmBrain:
+    """
+    The CRM eve agent as Jasmine's mind: it owns the persona, memory, tools and emotional delivery.
+    There is no local fallback: if the agent is unreachable or misconfigured, the turn fails rather
+    than answering out of character from a bare model.
+    """
+
+    kind = "crm"
+
+    def __init__(self, base_url: Optional[str] = None, secret: Optional[str] = None, system_prompt: Optional[str] = None):
+        from integrations.crm_client import CrmAgentClient  # noqa: F401  (fail early if misconfigured)
+        self._secret = secret or require_env("AGENT_BRIDGE_SECRET")
+        self._base_url = base_url
+        self._clients = OrderedDict()
+        self._fresh = set()               # sessions whose first turn still has to carry the brief
+        self._brief = system_prompt
+        self._lock = threading.Lock()
+
+    def set_system_prompt(self, text: Optional[str]):
+        """
+        The eve protocol has no system slot, so a persona brief is sent as a preface on each new
+        session's first turn. Changing it starts fresh agent sessions.
+        """
+        with self._lock:
+            if text != self._brief:
+                self._brief = text
+                self._clients.clear()
+                self._fresh.clear()
+
+    def _client(self, session_id):
+        from integrations.crm_client import CrmAgentClient
+        with self._lock:
+            c = self._clients.get(session_id)
+            if c is None:
+                c = self._clients[session_id] = CrmAgentClient(
+                    base_url=self._base_url, secret=self._secret, user_id="jasmine-web", name="Jasmine")
+                self._fresh.add(session_id)
+                while len(self._clients) > MAX_SESSIONS:
+                    old, _ = self._clients.popitem(last=False)
+                    self._fresh.discard(old)
+            else:
+                self._clients.move_to_end(session_id)
+            brief = self._brief if session_id in self._fresh else None
+            self._fresh.discard(session_id)
+            return c, brief
+
+    def sentences(self, user_text, session_id, cancel):
+        client, brief = self._client(session_id)
+        message = f"{brief.strip()}\n\n---\n\n{user_text}" if brief else user_text
+        chunker = SentenceChunker()
+        for delta in client.stream_reply(message, cancel=cancel):
+            yield from chunker.push(delta)
+        yield from chunker.flush()
+
+    def remember(self, session_id, user_text, spoken):
+        pass  # the agent's durable session already holds the conversation
+
+
+def build_brain(settings, system_prompt: Optional[str] = None):
+    """The brain the settings ask for. Raises LLMError / RuntimeError with a friendly message."""
+    provider = settings.brain_provider
+    if provider == "crm":
+        cfg = settings.llm_config("crm")
+        # An unset URL lets the client fall back to CRM_AGENT_URL, then the default port.
+        return CrmBrain(base_url=cfg.base_url or None, secret=cfg.api_key or None, system_prompt=system_prompt)
+    return LLMBrain(settings.llm_config(provider), system_prompt)
