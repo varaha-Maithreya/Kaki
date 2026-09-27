@@ -1,0 +1,310 @@
+"""
+The running system: which brain is thinking, where the voice is synthesized, and the pipeline that
+joins them. Everything the GUI changes goes through here, live, without restarting the server.
+
+    from core.engine import engine
+    engine.start()                                   # once, at server startup
+    engine.pipeline                                  # CSMPipeline (brain + tts swap underneath it)
+    engine.apply({...})                              # settings patch from the GUI
+    engine.set_voice(wav_path, transcript)           # reference voice, survives backend switches
+    engine.set_system_prompt(text)                   # persona prompt, survives provider switches
+    engine.busy                                      # True while a reply is streaming
+
+Loading the local voice model takes a while, so it happens on a background thread: the server (and
+the GUI) are up instantly, and the status endpoint reports progress.
+"""
+
+import os
+import threading
+import time
+from typing import Optional
+
+from core.llm import PROVIDERS, ChatLLM, LLMError
+from core.settings import Settings, normalize_worker_url
+
+BRAIN_KEYS = ("brain", "providers")
+VOICE_KEYS = ("voice",)
+
+
+class Engine:
+    def __init__(self, settings: Optional[Settings] = None):
+        self.settings = settings or Settings()
+        self._lock = threading.RLock()
+        self._pipeline = None
+        self._started = False
+        self.brain = None
+        self.brain_error = None               # (message, hint)
+        self.tts = None
+        self._tts_gen = 0                     # bumps on every voice switch; stale loaders give up
+        self.voice_state = {"state": "off", "detail": "", "hint": ""}
+        self._voice = None                    # (path, text) chosen via set_voice; None = default persona
+        self._system_prompt = None
+        self._idle_actions = []
+
+    # ------------------------------------------------------------------ pipeline
+    @property
+    def pipeline(self):
+        with self._lock:
+            if self._pipeline is None:
+                from audio.pipeline import CSMPipeline
+                self._pipeline = CSMPipeline(brain=self.brain, tts=self.tts)
+                self._pipeline.on_idle = self._run_idle_actions
+            return self._pipeline
+
+    @property
+    def busy_count(self) -> int:
+        p = self._pipeline
+        return getattr(p, "active", 0) if p is not None else 0
+
+    @property
+    def busy(self) -> bool:
+        return self.busy_count > 0
+
+    def start(self):
+        with self._lock:
+            if self._started:
+                return
+            self._started = True
+        self._rebuild_brain()
+        if self.settings.data["onboarded"] or self.settings.voice["mode"] == "browser":
+            self._restart_voice()
+        else:
+            # First run: don't start a multi-GB download before the person has chosen where the voice runs.
+            self.voice_state = {"state": "waiting", "detail": "Finish setup to choose where the voice runs.", "hint": ""}
+
+    # ------------------------------------------------------------------ settings
+    def apply(self, patch: dict) -> dict:
+        result = self.settings.update(patch)
+        changed = set(result["changed"])
+        if changed & set(BRAIN_KEYS):
+            self._rebuild_brain()
+        if changed & set(VOICE_KEYS) or ("onboarded" in changed and self.tts is None):
+            self._restart_voice()
+        return result
+
+    def retry_voice(self):
+        self._restart_voice(force=True)
+
+    # ------------------------------------------------------------------ brain
+    def _rebuild_brain(self):
+        from core.brains import build_brain
+
+        pid = self.settings.brain_provider
+        brain, err = None, None
+        try:
+            if not pid:
+                raise LLMError("Choose a brain for Jasmine.", "Open Settings > Brain and pick a provider.")
+            brain = build_brain(self.settings, self._system_prompt)
+        except LLMError as e:
+            err = (str(e), e.hint)
+        except RuntimeError as e:        # CrmBrain without its bridge secret
+            err = ("The CRM agent needs its bridge secret.",
+                   "Paste AGENT_BRIDGE_SECRET under Settings > Brain > CRM agent." if "AGENT_BRIDGE_SECRET" in str(e) else str(e))
+        except Exception as e:
+            err = (f"Couldn't set up the brain: {e}", "")
+        with self._lock:
+            self.brain, self.brain_error = brain, err
+            if self._pipeline is not None:
+                self._pipeline.brain = brain
+
+    def helper_llm(self) -> Optional[ChatLLM]:
+        """Chat model for side jobs (emotion scoring, skills). None if none is configured."""
+        cfg = self.settings.helper_config()
+        try:
+            return ChatLLM(cfg) if cfg else None
+        except LLMError:
+            return None
+
+    # ------------------------------------------------------------------ voice
+    def _set_voice_state(self, gen, state, detail="", hint=""):
+        with self._lock:
+            if gen == self._tts_gen:
+                self.voice_state = {"state": state, "detail": detail, "hint": hint}
+
+    def _same_backend(self, tts, v) -> bool:
+        if tts is None or tts.kind != v["mode"]:
+            return False
+        if tts.kind == "local":
+            return tts.device == v["device"]
+        return tts.url == normalize_worker_url(v["worker_url"]) and tts.token == v["worker_token"]
+
+    def _retire(self, old, wait=False):
+        """Close a backend after any synthesis already queued on the GPU thread has finished."""
+        if old is None:
+            return
+        fut = self.pipeline._gpu.submit(old.close)
+        if wait:
+            try:
+                fut.result(timeout=300)
+            except Exception as e:
+                print(f"[Engine] closing old voice backend failed: {e!r}")
+
+    def _restart_voice(self, force=False):
+        v = self.settings.voice
+        with self._lock:
+            self._tts_gen += 1
+            gen = self._tts_gen
+            if v["mode"] == "browser":
+                old, self.tts = self.tts, None
+                self.pipeline.tts = None
+                self.voice_state = {"state": "browser", "detail": "Using your browser's built-in voice.", "hint": ""}
+                self._retire(old)
+                return
+            if not force and self._same_backend(self.tts, v):
+                self.voice_state = {"state": "ready", "detail": "", "hint": ""}
+                return
+            self.voice_state = {"state": "loading", "detail": "Starting the voice engine...", "hint": ""}
+        threading.Thread(target=self._load_voice, args=(gen, v), daemon=True, name="load-voice").start()
+
+    def _load_voice(self, gen, v):
+        from audio.tts_backends import LocalTTS, RemoteTTS, TTSError, default_voice
+
+        def progress(msg):
+            self._set_voice_state(gen, "loading", msg)
+
+        tts = None
+        try:
+            if v["mode"] == "local":
+                # Free the GPU before loading another copy onto it.
+                with self._lock:
+                    old, self.tts = self.tts, None
+                    self.pipeline.tts = None
+                self._retire(old, wait=True)
+                if v["hf_token"]:
+                    os.environ["HF_TOKEN"] = v["hf_token"]
+                tts = LocalTTS(device=v["device"], voice=self._voice, progress=progress)
+            else:
+                tts = RemoteTTS(v["worker_url"], v["worker_token"])
+                progress("Connecting to your GPU worker...")
+                deadline = time.time() + 30 * 60
+                while True:
+                    info = tts.check()
+                    if info.get("ready"):
+                        break
+                    if info.get("status") == "error":
+                        raise TTSError(f"GPU worker: {info.get('detail') or 'the voice model failed to load'}", info.get("hint", ""))
+                    if gen != self._tts_gen:
+                        tts.close()
+                        return
+                    if time.time() > deadline:
+                        raise TTSError("The GPU worker never finished loading the voice model.", "Check its console for errors.")
+                    progress(f"GPU worker is loading the voice model: {info.get('detail') or 'please wait'}")
+                    time.sleep(3)
+                voice = self._voice or default_voice()
+                if voice:
+                    progress("Sending her voice to the GPU worker...")
+                    tts.set_voice(*voice)
+        except TTSError as e:
+            if tts is not None and v["mode"] == "remote":
+                tts.close()
+            self._set_voice_state(gen, "error", str(e), e.hint)
+            return
+        except Exception as e:
+            print(f"[Engine] voice engine failed to start: {e!r}")
+            self._set_voice_state(gen, "error", f"The voice engine failed to start: {str(e)[:200]}",
+                                  "The server window has the full error.")
+            return
+
+        with self._lock:
+            if gen != self._tts_gen:          # the person switched again while this was loading
+                stale = tts
+            else:
+                stale, self.tts = self.tts, tts
+                self.pipeline.tts = tts
+                self.voice_state = {"state": "ready", "detail": "", "hint": ""}
+        self._retire(stale)
+
+    # ------------------------------------------------------------------ persona hooks
+    def set_voice(self, ref_audio_path: Optional[str], ref_text: Optional[str] = None, when_idle: bool = False):
+        """
+        Condition every utterance on this reference clip (None restores the default persona). The
+        choice is remembered and re-applied after any GPU switch. Applied behind in-flight synthesis,
+        so it never lands mid-sentence; with when_idle=True it waits until no reply is streaming.
+        """
+        def apply():
+            with self._lock:
+                self._voice = (ref_audio_path, ref_text) if ref_audio_path else None
+                tts = self.tts
+            if tts is None:
+                return None             # applied when the backend (re)loads
+            fut = self.pipeline._gpu.submit(tts.set_voice, ref_audio_path, ref_text)
+            fut.add_done_callback(_log_failure("set_voice"))
+            return fut
+
+        if when_idle and self.busy:
+            with self._lock:
+                self._idle_actions.append(apply)
+            return None
+        return apply()
+
+    def synthesize(self, text: str, ref_audio_path: str, ref_text: Optional[str] = None, timeout: float = 120):
+        """
+        Render a short line (<= 200 chars) in the given voice without changing the live voice.
+        Serialized on the GPU thread. -> (int16 mono PCM bytes, sample_rate). Raises TTSError.
+        """
+        from audio.tts_backends import SAMPLE_RATE, TTSError
+
+        text = (text or "").strip()
+        if not text or len(text) > 200:
+            raise ValueError("Preview text must be 1-200 characters")
+        tts = self.tts
+        if tts is None:
+            raise TTSError("Previews need the GPU voice, and it isn't running yet.",
+                           "Choose This computer or Cloud GPU in Settings > Voice.")
+        chunks = []
+        self.pipeline._gpu.submit(tts.preview, text, ref_audio_path, ref_text, chunks.append).result(timeout)
+        return b"".join(chunks), SAMPLE_RATE
+
+    def set_system_prompt(self, text: Optional[str]):
+        """Persona prompt for the brain (None restores the built-in Jasmine). Changing it starts fresh conversations."""
+        with self._lock:
+            self._system_prompt = text or None
+            brain = self.brain
+        if brain is not None and hasattr(brain, "set_system_prompt"):
+            brain.set_system_prompt(self._system_prompt)
+
+    def _run_idle_actions(self):
+        with self._lock:
+            actions, self._idle_actions = self._idle_actions, []
+        for action in actions:
+            try:
+                action()
+            except Exception as e:
+                print(f"[Engine] deferred action failed: {e!r}")
+
+    # ------------------------------------------------------------------ status
+    def status(self) -> dict:
+        s = self.settings
+        pid = s.brain_provider
+        spec = PROVIDERS.get(pid)
+        with self._lock:
+            brain, err, tts = self.brain, self.brain_error, self.tts
+            voice = dict(self.voice_state)
+        model = ""
+        if spec is not None and spec.protocol != "crm":
+            model = s.llm_config(pid).model_id
+        out_brain = {"provider": pid, "name": spec.name if spec else "", "model": model,
+                     "local": bool(spec and spec.local),
+                     "state": "ready" if brain else ("unconfigured" if not pid else "error"),
+                     "detail": err[0] if err else "", "hint": err[1] if err else ""}
+        if pid == "crm":
+            helper = s.helper_config()
+            out_brain["helper"] = helper.provider if helper else ""
+        voice["mode"] = s.voice["mode"]
+        if tts is not None:
+            try:
+                voice.update(tts.info())
+            except Exception:
+                pass
+        return {"onboarded": s.data["onboarded"], "brain": out_brain, "voice": voice, "busy": self.busy}
+
+
+def _log_failure(label):
+    def cb(fut):
+        exc = fut.exception()
+        if exc is not None:
+            print(f"[Engine] {label} failed: {exc!r}")
+    return cb
+
+
+engine = Engine()

@@ -1,0 +1,81 @@
+{
+  "_readme": "Stock voices anyone can use for free. Each is a 5-20 s reference clip (24 kHz mono WAV) plus its transcript. Jasmine ships with the repo. The designed voices are synthetic: scripts/make_stock_voices.py samples a brand-new voice from CSM with a fixed seed, so no real person's voice is used. Listen to each, and re-roll with --only <id> --seed <n> (then update seed here) until it matches its description. Voices whose clip doesn't exist yet are listed in the Studio as not generated.",
+  "voices": [
+    {
+      "id": "jasmine",
+      "name": "Jasmine",
+      "description": "Bright, expressive, a little sarcastic.",
+      "tags": ["warm", "expressive"],
+      "audio": "persona/jasmine.wav",
+      "transcript_file": "persona/jasmine.txt"
+    },
+    {
+      "id": "jasmine-hushed",
+      "name": "Jasmine Hushed",
+      "description": "Jasmine, low and quiet. For late-night, gentle conversations.",
+      "tags": ["soft", "intimate"],
+      "audio": "persona/jasmine_sad.wav",
+      "transcript_file": "persona/jasmine_sad.txt"
+    },
+    {
+      "id": "aria",
+      "name": "Aria",
+      "description": "Clear and warm. A friendly front-desk voice.",
+      "tags": ["warm", "clear"],
+      "audio": "voices/stock/aria.wav",
+      "transcript_file": "voices/stock/aria.txt",
+      "speaker": 0,
+      "seed": 1107
+    },
+    {
+      "id": "rowan",
+      "name": "Rowan",
+      "description": "Low, steady and calm. Good for coaching and support.",
+      "tags": ["calm", "deep"],
+      "audio": "voices/stock/rowan.wav",
+      "transcript_file": "voices/stock/rowan.txt",
+      "speaker": 1,
+      "seed": 2203
+    },
+    {
+      "id": "mira",
+      "name": "Mira",
+      "description": "Light and quick. Energetic, upbeat assistant.",
+      "tags": ["bright", "energetic"],
+      "audio": "voices/stock/mira.wav",
+      "transcript_file": "voices/stock/mira.txt",
+      "speaker": 0,
+      "seed": 3319
+    },
+    {
+      "id": "theo",
+      "name": "Theo",
+      "description": "Relaxed and conversational. A podcast-host feel.",
+      "tags": ["relaxed", "conversational"],
+      "audio": "voices/stock/theo.wav",
+      "transcript_file": "voices/stock/theo.txt",
+      "speaker": 1,
+      "seed": 4421
+    },
+    {
+      "id": "sol",
+      "name": "Sol",
+      "description": "Measured and composed. For narration and briefings.",
+      "tags": ["composed", "narration"],
+      "audio": "voices/stock/sol.wav",
+      "transcript_file": "voices/stock/sol.txt",
+      "speaker": 0,
+      "seed": 5531
+    },
+    {
+      "id": "juno",
+      "name": "Juno",
+      "description": "Playful with a bit of edge. Great for characters.",
+      "tags": ["playful", "character"],
+      "audio": "voices/stock/juno.wav",
+      "transcript_file": "voices/stock/juno.txt",
+      "speaker": 1,
+      "seed": 6607
+    }
+  ]
+}
