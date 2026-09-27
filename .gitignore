@@ -1,0 +1,25 @@
+venv/
+__pycache__/
+node_modules/
+
+# Secrets: never commit these
+.env
+.env.*
+!.env.example
+config.json
+
+# Local state, models, and generated artifacts
+checkpoints/
+calibration_data/
+data/
+datasets/
+output_chunks/
+recycle_bin/
+skills/task_*.py
+*.wav
+*.log
+4.52.1
+
+# crm/ is its own git repository (the vendored trycompai/crm + agent), not part of this repo's
+# history. Wire it in explicitly as a submodule if you want it tracked here.
+/crm/

@@ -1,0 +1,35 @@
+# Jasmine 2.0 Dependencies
+
+# Core
+torch>=2.2.0
+torchaudio
+transformers>=4.52.1
+
+# Models
+accelerate
+bitsandbytes
+
+# Data processing
+datasets
+scipy
+soundfile
+openai
+tqdm
+pyyaml
+
+# Whisper for transcription
+
+# Optional: for better audio processing
+librosa
+noisereduce
+google-genai
+
+# Server / voice agent
+fastapi
+uvicorn
+pydantic>=2
+sounddevice
+faster-whisper
+requests
+PyJWT
+numpy

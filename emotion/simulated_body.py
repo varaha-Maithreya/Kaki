@@ -1,0 +1,101 @@
+import time
+import json
+import os
+
+class SimulatedBody:
+    """
+    Maintains the raw Affect (physical state) of the agent.
+    Valence: -1.0 (unpleasant) to 1.0 (pleasant).
+    Arousal: -1.0 (calm/lethargic) to 1.0 (excited/agitated).
+    """
+    # Homeostatic baselines - representing a relaxed, content resting state
+    BASE_VALENCE = 0.1   
+    BASE_AROUSAL = -0.2  
+    
+    # Decay rates (percentage of distance from baseline retained per hour)
+    VALENCE_RETAIN = 0.95  # Slow decay: loses 5% per hour
+    AROUSAL_RETAIN = 0.50  # Fast decay: loses 50% per hour
+
+    def __init__(self, state_file="data/affect_state.json"):
+        self.state_file = state_file
+        self.valence = self.BASE_VALENCE
+        self.arousal = self.BASE_AROUSAL
+        self.last_update = time.time()
+        self._needs_save = False 
+        self.load_state()
+
+    def load_state(self):
+        if os.path.exists(self.state_file):
+            try:
+                with open(self.state_file, 'r') as f:
+                    data = json.load(f)
+                    self.valence = data.get('valence', self.BASE_VALENCE)
+                    self.arousal = data.get('arousal', self.BASE_AROUSAL)
+                    self.last_update = data.get('last_update', time.time())
+            except Exception:
+                pass
+        self._decay()
+
+    def save_state(self, force=False):
+        """
+        Writes state to disk only if changes occurred. 
+        Should be called by a background timer or during graceful shutdown.
+        """
+        if not self._needs_save and not force:
+            return
+            
+        os.makedirs(os.path.dirname(self.state_file), exist_ok=True)
+        try:
+            with open(self.state_file, 'w') as f:
+                json.dump({
+                    'valence': self.valence,
+                    'arousal': self.arousal,
+                    'last_update': self.last_update
+                }, f)
+            self._needs_save = False
+        except Exception as e:
+            print(f"Failed to save state: {e}")
+
+    def _decay(self):
+        """Decay affect toward baselines independently over time."""
+        now = time.time()
+        elapsed_hours = (now - self.last_update) / 3600.0
+        
+        if elapsed_hours > 0:
+            v_dist = self.valence - self.BASE_VALENCE
+            a_dist = self.arousal - self.BASE_AROUSAL
+            
+            # Apply exponential decay based on elapsed time
+            self.valence = self.BASE_VALENCE + (v_dist * (self.VALENCE_RETAIN ** elapsed_hours))
+            self.arousal = self.BASE_AROUSAL + (a_dist * (self.AROUSAL_RETAIN ** elapsed_hours))
+            
+            self.last_update = now
+            self._needs_save = True
+
+    def trigger_prediction_error(self, severity: float):
+        """Surprise spikes arousal."""
+        self._decay()
+        self.arousal = min(1.0, self.arousal + (severity * 0.5))
+        self._needs_save = True
+
+    def trigger_reward(self, amount: float):
+        """Positive outcome. Impact is amplified if the agent is highly aroused."""
+        self._decay()
+        # Arousal acts as a multiplier (1.0 at minimum arousal, up to 2.0 at max)
+        arousal_multiplier = 1.0 + max(0.0, self.arousal) 
+        self.valence = min(1.0, self.valence + (amount * 0.3 * arousal_multiplier))
+        self._needs_save = True
+
+    def trigger_punishment(self, amount: float):
+        """Negative outcome. Impact is amplified if the agent is highly aroused."""
+        self._decay()
+        arousal_multiplier = 1.0 + max(0.0, self.arousal)
+        self.valence = max(-1.0, self.valence - (amount * 0.3 * arousal_multiplier))
+        self._needs_save = True
+
+    def get_affect(self):
+        self._decay()
+        return {
+            "valence": round(self.valence, 3),
+            "arousal": round(self.arousal, 3)
+        }

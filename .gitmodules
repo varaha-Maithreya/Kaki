@@ -1,0 +1,6 @@
+[submodule "components/crm"]
+	path = components/crm
+	url = https://github.com/trycompai/crm.git
+[submodule "components/TencentDB-Agent-Memory"]
+	path = components/TencentDB-Agent-Memory
+	url = https://github.com/TencentCloud/TencentDB-Agent-Memory.git
