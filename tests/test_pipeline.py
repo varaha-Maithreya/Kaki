@@ -3,13 +3,13 @@ import os
 import sys
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from transformers import AutoProcessor
-from model import Jasmine2Pipeline
+from model import Kaki2Pipeline
 
 # ============================================
-# Jasmine Pipeline Test Script
+# Kaki Pipeline Test Script
 # ============================================
 
-print("=== Jasmine 2.0 Pipeline Test ===\n")
+print("=== Kaki 2.0 Pipeline Test ===\n")
 
 device = "cuda" if torch.cuda.is_available() else "cpu"
 print(f"Device: {device}")
@@ -28,7 +28,7 @@ try:
 except FileNotFoundError:
     gemini_api_key = os.environ.get("GEMINI_API_KEY")
 
-pipeline = Jasmine2Pipeline(
+pipeline = Kaki2Pipeline(
     csm_model="sesame/csm-1b",
     llm_model="Qwen/Qwen2.5-1.5B-Instruct",
     device=device,
@@ -36,10 +36,10 @@ pipeline = Jasmine2Pipeline(
 )
 
 print("\n[2/3] Generating Persona Audio...")
-reference_audio = "persona/jasmine.wav" if os.path.exists("persona/jasmine.wav") else None
+reference_audio = "persona/kaki.wav" if os.path.exists("persona/kaki.wav") else None
 reference_text = None
-if reference_audio and os.path.exists("persona/jasmine.txt"):
-    with open("persona/jasmine.txt", "r", encoding="utf-8") as f:
+if reference_audio and os.path.exists("persona/kaki.txt"):
+    with open("persona/kaki.txt", "r", encoding="utf-8") as f:
         reference_text = f.read().strip()
     print(f"  Using Reference Persona: {reference_audio}")
 else:

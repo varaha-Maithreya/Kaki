@@ -1,10 +1,10 @@
 """
-Voices for Jasmine Studio.
+Voices for Kaki Studio.
 
 CSM speaks in the voice of whatever reference clip it is conditioned on, so a voice here is a
 short clip (5-20 s, 24 kHz mono) plus its transcript.
 
-    stock    listed in voices/catalog.json. Free for everyone. Jasmine ships with the repo; the
+    stock    listed in voices/catalog.json. Free for everyone. Kaki ships with the repo; the
              designed voices are synthetic (see scripts/make_stock_voices.py), so no real
              person's voice is involved.
     cloned   made from the user's own recording or upload. Paid (entitlements.VOICE_CLONE) and
@@ -178,7 +178,7 @@ def consent_challenge(name: str) -> dict:
     """A one-time phrase for a live recording, so the consent is spoken in the cloned voice itself."""
     name = _consent_name(name)
     words = [secrets.choice(_CODE_WORDS) for _ in range(2)]
-    phrase = f"My name is {name}, and I agree to Jasmine creating a voice from my recordings. My code is {words[0]} {words[1]}."
+    phrase = f"My name is {name}, and I agree to Kaki creating a voice from my recordings. My code is {words[0]} {words[1]}."
     cid = secrets.token_urlsafe(12)
     now = time.time()
     with _challenges_lock:
@@ -302,7 +302,7 @@ _whisper_lock = threading.Lock()
 
 def _transcribe(audio) -> str:
     """Best-effort transcript of a 24 kHz clip (CSM clones more faithfully with one). None if unavailable."""
-    if (get_env("JASMINE_STUDIO_TRANSCRIBE") or "1") == "0":
+    if (get_env("KAKI_STUDIO_TRANSCRIBE") or "1") == "0":
         return None
     global _whisper
     try:

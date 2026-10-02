@@ -42,7 +42,7 @@ Where MFA guidance lives (tools & docs):
 
 MFA docs + model/dictionary lists — Step‑by‑step examples (LibriSpeech demo) and downloadable acoustic models/dictionaries. Use this to align English and later Telugu. 121314
 
-Why these matter to Jasmine:
+Why these matter to Kaki:
 They supply clean phoneme timestamp supervision to teach the Mamba path “duration repetition” (e.g., <|vibe_flirty|> lengthening /i/ for ~300 ms) and give you robust N‑layer fusion checkpoints from a stable English base before you add bilingual code‑switching.
 
  

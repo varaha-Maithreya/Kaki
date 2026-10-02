@@ -1,5 +1,5 @@
 """
-Jasmine 2.0 - CSM + LLM Architecture
+Kaki 2.0 - CSM + LLM Architecture
 
 This module integrates:
 - CSM-1B for audio generation
@@ -668,7 +668,7 @@ class ToolRouter:
         return {"mode": "cloud", "handler": "minimax"}
 
 
-class Jasmine2Pipeline:
+class Kaki2Pipeline:
     """Main pipeline: LLM + Tool Calling + CSM Audio"""
     
     def __init__(
@@ -679,7 +679,7 @@ class Jasmine2Pipeline:
         gemini_api_key: str = None
     ):
         self.csm = CSMAudioGenerator(csm_model, device)
-        if device == "cuda" and get_env("JASMINE_USE_JACOBI") != "1":
+        if device == "cuda" and get_env("KAKI_USE_JACOBI") != "1":
             self.csm.apply_fast_depth()
         if gemini_api_key:
             self.llm = GeminiReasoningLLM(api_key=gemini_api_key)
@@ -703,7 +703,7 @@ class Jasmine2Pipeline:
         """Main chat interface"""
         # Enforce quirky and smart persona
         if not history or history[0].get("role") != "system":
-            sys_prompt = "You are Jasmine, a highly expressive, natural-sounding, and slightly sarcastic AI assistant. Speak directly like a human with strong emotions. Use expressive punctuation like '...', '!', '?', and em-dashes to convey prosody and pauses. DO NOT use asterisks for physical actions (e.g. no *sighs*). You may use verbal tics like 'Um...', 'Ah!', or 'Oh...' if it makes you sound more natural."
+            sys_prompt = "You are Kaki, a highly expressive, natural-sounding, and slightly sarcastic AI assistant. Speak directly like a human with strong emotions. Use expressive punctuation like '...', '!', '?', and em-dashes to convey prosody and pauses. DO NOT use asterisks for physical actions (e.g. no *sighs*). You may use verbal tics like 'Um...', 'Ah!', or 'Oh...' if it makes you sound more natural."
             history = [{"role": "system", "content": sys_prompt}] + history
             
         # 1. Route to local or cloud
@@ -754,7 +754,7 @@ class Jasmine2Pipeline:
         
         # Enforce quirky and smart persona
         if not history or history[0].get("role") != "system":
-            sys_prompt = "You are Jasmine, a highly expressive, natural-sounding, and slightly sarcastic AI assistant. Speak directly like a human with strong emotions. Use expressive punctuation like '...', '!', '?', and em-dashes to convey prosody and pauses. DO NOT use asterisks for physical actions (e.g. no *sighs*). You may use verbal tics like 'Um...', 'Ah!', or 'Oh...' if it makes you sound more natural."
+            sys_prompt = "You are Kaki, a highly expressive, natural-sounding, and slightly sarcastic AI assistant. Speak directly like a human with strong emotions. Use expressive punctuation like '...', '!', '?', and em-dashes to convey prosody and pauses. DO NOT use asterisks for physical actions (e.g. no *sighs*). You may use verbal tics like 'Um...', 'Ah!', or 'Oh...' if it makes you sound more natural."
             history = [{"role": "system", "content": sys_prompt}] + history
             
         # 1. Route to local or cloud
@@ -870,7 +870,7 @@ class Jasmine2Pipeline:
 # Example usage
 if __name__ == "__main__":
     # Initialize pipeline
-    pipeline = Jasmine2Pipeline(
+    pipeline = Kaki2Pipeline(
         csm_model="sesame/csm-1b",
         llm_model="Qwen/Qwen2.5-1.5B-Instruct",
         device="cuda" if torch.cuda.is_available() else "cpu"

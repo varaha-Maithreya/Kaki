@@ -47,7 +47,7 @@ def _iter_lines(resp) -> Iterator[str]:
 
 class CrmAgentClient:
     def __init__(self, base_url: Optional[str] = None, secret: Optional[str] = None,
-                 user_id: str = "jasmine-python", email: str = "jasmine@local", name: str = "Jasmine"):
+                 user_id: str = "kaki-python", email: str = "kaki@local", name: str = "Kaki"):
         self.base_url = (base_url or get_env("CRM_AGENT_URL", "http://127.0.0.1:2000")).rstrip("/")
         self._secret = secret or require_env("AGENT_BRIDGE_SECRET")
         self._claims = {"sub": user_id, "email": email, "name": name}

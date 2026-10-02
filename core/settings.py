@@ -1,5 +1,5 @@
 """
-Settings chosen in the GUI (brain provider, keys, where the voice runs), saved to jasmine_settings.json.
+Settings chosen in the GUI (brain provider, keys, where the voice runs), saved to kaki_settings.json.
 
 Precedence: values saved from the GUI win; empty values fall back to environment variables / .env,
 so headless setups (Docker, CI, the old .env workflow) keep working. Secrets never leave this
@@ -21,7 +21,7 @@ MAX_STR = 4096
 
 
 def _default_path() -> str:
-    return get_env("JASMINE_SETTINGS") or os.path.join(_ROOT, "jasmine_settings.json")
+    return get_env("KAKI_SETTINGS") or os.path.join(_ROOT, "kaki_settings.json")
 
 
 def _mask(secret: str) -> dict:
@@ -37,8 +37,18 @@ def _clean_url(value) -> str:
     return value.rstrip("/")
 
 
+def _default_device() -> str:
+    """Best guess for a fresh install: an NVIDIA GPU, else Apple Silicon's GPU, else CPU. No torch
+    import (detect_gpus() only shells out to nvidia-smi / sysctl), so this is always cheap."""
+    try:
+        from audio.tts_backends import default_device
+        return default_device()
+    except Exception:
+        return "cuda"
+
+
 def _env_brain_provider() -> str:
-    explicit = (get_env("JASMINE_LLM_PROVIDER") or "").strip().lower()
+    explicit = (get_env("KAKI_LLM_PROVIDER") or "").strip().lower()
     if explicit in PROVIDERS:
         return explicit
     if get_env("AGENT_BRIDGE_SECRET"):
@@ -52,8 +62,8 @@ def _env_brain_provider() -> str:
 def _defaults() -> dict:
     brain = _env_brain_provider()
     helper = "gemini" if get_env("GEMINI_API_KEY") else ""
-    worker_url = get_env("JASMINE_WORKER_URL", "")
-    mode = (get_env("JASMINE_TTS_MODE") or ("remote" if worker_url else "local")).lower()
+    worker_url = get_env("KAKI_WORKER_URL", "")
+    mode = (get_env("KAKI_TTS_MODE") or ("remote" if worker_url else "local")).lower()
     return {
         "version": 1,
         # An existing .env setup counts as onboarded, so the voice model loads at startup like before.
@@ -62,7 +72,7 @@ def _defaults() -> dict:
         "providers": {pid: {"model": "", "base_url": "", "api_key": ""} for pid in PROVIDERS},
         "voice": {
             "mode": mode if mode in VOICE_MODES else "local",
-            "device": get_env("JASMINE_DEVICE", "cuda"),
+            "device": get_env("KAKI_DEVICE") or _default_device(),
             "worker_url": worker_url,
             "worker_token": "",
             "hf_token": "",
@@ -119,8 +129,8 @@ class Settings:
     def voice(self) -> dict:
         with self._lock:
             v = dict(self.data["voice"])
-        v["worker_url"] = v["worker_url"] or get_env("JASMINE_WORKER_URL", "")
-        v["worker_token"] = v["worker_token"] or get_env("JASMINE_WORKER_TOKEN", "")
+        v["worker_url"] = v["worker_url"] or get_env("KAKI_WORKER_URL", "")
+        v["worker_token"] = v["worker_token"] or get_env("KAKI_WORKER_TOKEN", "")
         v["hf_token"] = v["hf_token"] or get_env("HF_TOKEN", "")
         return v
 
@@ -134,8 +144,8 @@ class Settings:
         with self._lock:
             provider = provider or self.brain_provider
             saved = self.data["providers"].get(provider, {})
-            env_model = get_env("JASMINE_LLM_MODEL", "") if provider == _env_brain_provider() else ""
-            env_url = get_env("JASMINE_LLM_BASE_URL", "") if provider == _env_brain_provider() else ""
+            env_model = get_env("KAKI_LLM_MODEL", "") if provider == _env_brain_provider() else ""
+            env_url = get_env("KAKI_LLM_BASE_URL", "") if provider == _env_brain_provider() else ""
             fields = {
                 "provider": provider,
                 "model": saved.get("model") or env_model,
@@ -209,8 +219,8 @@ class Settings:
                 d["voice"]["mode"] = voice["mode"]
             if "device" in voice:
                 device = str(voice["device"] or "cuda").strip()
-                if not (device == "cpu" or device == "cuda" or (device.startswith("cuda:") and device[5:].isdigit())):
-                    raise ValueError("Device must be cuda, cuda:N or cpu")
+                if not (device in ("cpu", "cuda", "mps") or (device.startswith("cuda:") and device[5:].isdigit())):
+                    raise ValueError("Device must be cuda, cuda:N, mps (Apple Silicon) or cpu")
                 d["voice"]["device"] = device
             if "worker_url" in voice:
                 d["voice"]["worker_url"] = normalize_worker_url(voice["worker_url"])

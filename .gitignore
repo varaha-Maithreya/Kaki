@@ -7,6 +7,8 @@ node_modules/
 .env.*
 !.env.example
 config.json
+kaki_settings.json
+.worker_token
 
 # Local state, models, and generated artifacts
 checkpoints/

@@ -10,7 +10,7 @@ import sys
 sys.path.append(".")
 from audio.jacobi_mlp import JacobiRVQHead
 
-def generate_distillation_data(csm, test_text, reference_audio_path="persona/jasmine.wav", reference_text="Well... I guess I'm Jasmine now."):
+def generate_distillation_data(csm, test_text, reference_audio_path="persona/kaki.wav", reference_text="Well... I guess I'm Kaki now."):
     """
     Generates synthetic distillation data by hooking into the depth decoder.
     Returns collected (hidden_states, target_codebooks).

@@ -1,22 +1,22 @@
 /*
- * Jasmine: settings drawer, first-run setup wizard, animated guides and live status chips.
+ * Kaki: settings drawer, first-run setup wizard, animated guides and live status chips.
  *
  * Self-contained: add settings.css + settings.js to any page. Every class is namespaced `jz-`.
  *
- *   window.JasmineSettings.open('brain' | 'voice' | 'guides')
- *   window.JasmineSettings.openGuide(id)          window.JasmineSettings.openWizard()
- *   window.JasmineSettings.status                 latest /api/status (also fired as a `jasmine:status` event)
- *   window.JasmineVoice.speak(text) / .cancel() / .speaking   browser voice, for when no GPU voice runs
+ *   window.KakiSettings.open('brain' | 'voice' | 'guides')
+ *   window.KakiSettings.openGuide(id)          window.KakiSettings.openWizard()
+ *   window.KakiSettings.status                 latest /api/status (also fired as a `kaki:status` event)
+ *   window.KakiVoice.speak(text) / .cancel() / .speaking   browser voice, for when no GPU voice runs
  *
- * If the page has an element #jasmine-settings-slot, the chips and buttons mount inside it; otherwise
+ * If the page has an element #kaki-settings-slot, the chips and buttons mount inside it; otherwise
  * they float in the top-right corner.
  */
 (() => {
     'use strict';
 
-    const REPO = 'https://github.com/varaha-Maithreya/Jasmine';
-    const WORKER_CMD = `git clone ${REPO} && bash Jasmine/scripts/start_worker.sh`;
-    const WORKER_CMD_WIN = `git clone ${REPO} && Jasmine\\start_worker.bat`;
+    const REPO = 'https://github.com/varaha-Maithreya/Kaki';
+    const WORKER_CMD = `git clone ${REPO} && bash Kaki/scripts/start_worker.sh`;
+    const WORKER_CMD_WIN = `git clone ${REPO} && Kaki\\start_worker.bat`;
     const REDUCE_MOTION = !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
     const EMOJI = {
         ollama: '🦙', lmstudio: '🖥️', gemini: '✨', openai: '🌀', anthropic: '✳️',
@@ -132,7 +132,7 @@
         S.offline = false;
         renderChips();
         for (const fn of [...statusListeners]) fn(st);
-        window.dispatchEvent(new CustomEvent('jasmine:status', { detail: st }));
+        window.dispatchEvent(new CustomEvent('kaki:status', { detail: st }));
         schedulePoll();
     }
 
@@ -170,7 +170,7 @@
     }
 
     // ------------------------------------------------------------------ browser voice
-    const JasmineVoice = (() => {
+    const KakiVoice = (() => {
         const supported = 'speechSynthesis' in window;
         let voice = null;
         let pending = 0;
@@ -270,7 +270,7 @@
             studio,
             el('button', { class: 'jz-iconbtn', type: 'button', title: 'Guides & tutorials', 'aria-label': 'Guides and tutorials', onclick: () => openDrawer('guides') }, icon('help')),
             el('button', { class: 'jz-iconbtn', type: 'button', title: 'Settings', 'aria-label': 'Settings', onclick: () => openDrawer('brain') }, icon('gear')));
-        const slot = document.getElementById('jasmine-settings-slot');
+        const slot = document.getElementById('kaki-settings-slot');
         if (slot) {
             launcher.classList.add('is-slotted');
             slot.append(launcher);
@@ -544,7 +544,7 @@
                         Object.assign(saved, S.settings);
                         const b = res.status.brain;
                         if (b.state === 'error') result.show('err', b.detail, b.hint);
-                        else toast(`Saved. Jasmine now thinks with ${p.name}.`);
+                        else toast(`Saved. Kaki now thinks with ${p.name}.`);
                         renderGrid();
                         renderDetail();
                         if (b.state !== 'error' && onSaved) onSaved(res);
@@ -578,14 +578,14 @@
         renderDetail();
         return el('div', { class: 'jz-panel' },
             !compact && el('div', { class: 'jz-panel-head' },
-                el('h3', { class: 'jz-h3', text: 'Who does Jasmine think with?' }),
+                el('h3', { class: 'jz-h3', text: 'Who does Kaki think with?' }),
                 el('p', { class: 'jz-sub', text: 'Pick the AI model that writes her words. Switch any time; her voice stays the same.' })),
             filters, grid, detail);
     }
 
     // ------------------------------------------------------------------ voice panel
     const MODES = [
-        { id: 'local', emoji: '💻', name: 'This computer', blurb: 'Best quality and lowest delay. Needs an NVIDIA graphics card.', tags: ['Best quality', 'NVIDIA GPU'] },
+        { id: 'local', emoji: '💻', name: 'This computer', blurb: 'Best quality and lowest delay. Needs an NVIDIA or Apple Silicon GPU.', tags: ['Best quality', 'GPU'] },
         { id: 'remote', emoji: '☁️', name: 'Cloud GPU', blurb: 'Rent a GPU by the hour, or use a gaming PC. Works from any laptop.', tags: ['Any laptop', 'Pay per hour'] },
         { id: 'browser', emoji: '🌐', name: 'Browser voice', blurb: 'Your browser’s built-in voice. Robotic, but instant and free.', tags: ['No GPU', 'Instant'] },
     ];
@@ -620,11 +620,12 @@
 
         function gpuBanner() {
             if (!gpu) {
-                return callout('info', 'No NVIDIA GPU found on this computer.',
+                return callout('info', 'No supported GPU found on this computer.',
                     el('p', { text: 'Use a Cloud GPU for her full voice, or the browser voice to start talking right now.' }));
             }
-            const small = gpu.vram_gb < 6;
-            return callout(small ? 'warn' : 'ok', `Found ${gpu.name} (${gpu.vram_gb} GB) on this computer.`,
+            const mem = typeof gpu.vram_gb === 'number' ? ` (${gpu.vram_gb} GB${gpu.unified_memory ? ' unified memory' : ''})` : '';
+            const small = typeof gpu.vram_gb === 'number' && gpu.vram_gb < 6;
+            return callout(small ? 'warn' : 'ok', `Found ${gpu.name}${mem} on this computer.`,
                 small && el('p', { text: 'That may be too little memory for the voice model. A Cloud GPU is the safe choice.' }));
         }
 
@@ -640,7 +641,7 @@
                     }),
                     el('p', { class: 'jz-help', text: 'The first start downloads the voice model (a few GB). After that she loads in about a minute, fully offline.' }),
                     !compact && el('details', { class: 'jz-details' }, el('summary', { text: 'Advanced' }),
-                        textField({ label: 'GPU device', value: draft.device, placeholder: 'cuda', help: 'cuda, cuda:1 for a second GPU, or cpu (very slow).', onInput: (v) => { draft.device = v || 'cuda'; } })),
+                        textField({ label: 'GPU device', value: draft.device, placeholder: 'cuda', help: 'cuda, cuda:1 for a second GPU, mps for Apple Silicon, or cpu (very slow).', onInput: (v) => { draft.device = v || draft.device; } })),
                 ];
             } else if (draft.mode === 'remote') {
                 const testBtn = el('button', {
@@ -671,12 +672,12 @@
                 ];
             } else {
                 body = [
-                    el('p', { class: 'jz-help', text: 'Great for trying Jasmine right now on any computer. Switch to a GPU voice later for her real, expressive voice.' }),
+                    el('p', { class: 'jz-help', text: 'Great for trying Kaki right now on any computer. Switch to a GPU voice later for her real, expressive voice.' }),
                     el('div', { class: 'jz-actions start' }, el('button', {
                         class: 'jz-btn ghost', type: 'button',
-                        onclick: () => JasmineVoice.speak('Hi! I’m Jasmine. This is my basic browser voice. Give me a GPU and I sound a lot more like myself.'),
-                        disabled: !JasmineVoice.supported,
-                    }, icon('play', 'jz-ic xs'), JasmineVoice.supported ? 'Preview voice' : 'Not supported in this browser')),
+                        onclick: () => KakiVoice.speak('Hi! I’m Kaki. This is my basic browser voice. Give me a GPU and I sound a lot more like myself.'),
+                        disabled: !KakiVoice.supported,
+                    }, icon('play', 'jz-ic xs'), KakiVoice.supported ? 'Preview voice' : 'Not supported in this browser')),
                 ];
             }
             const saveBtn = el('button', {
@@ -737,7 +738,7 @@
         return el('div', { class: 'jz-panel' },
             !compact && el('div', { class: 'jz-panel-head' },
                 el('h3', { class: 'jz-h3', text: 'Where does her voice run?' }),
-                el('p', { class: 'jz-sub', text: 'Jasmine’s voice is CSM-1B, a speech model that runs on an NVIDIA GPU: yours, a rented one, or none at all.' })),
+                el('p', { class: 'jz-sub', text: 'Kaki’s voice is CSM-1B, a speech model that runs on an NVIDIA GPU: yours, a rented one, or none at all.' })),
             gpuBanner(), live, cards, detail);
     }
 
@@ -753,7 +754,7 @@
                     el('span', { text: emoji }), label)),
             el('span', { class: 'jz-tab-ink' }));
         drawerBody = el('div', { class: 'jz-drawer-body' });
-        drawer = el('aside', { class: 'jz-drawer', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Jasmine settings', tabindex: '-1' },
+        drawer = el('aside', { class: 'jz-drawer', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Kaki settings', tabindex: '-1' },
             el('div', { class: 'jz-drawer-head' },
                 el('div', { class: 'jz-brand' }, el('span', { class: 'jz-brand-orb' }), 'Settings'),
                 el('button', { class: 'jz-iconbtn', type: 'button', 'aria-label': 'Close settings', onclick: closeDrawer }, icon('close'))),
@@ -766,7 +767,7 @@
 
     function showTab(id, opts = {}) {
         if (!S.settings) {
-            drawerBody.replaceChildren(callout('err', 'Can’t reach the Jasmine server.', el('p', { text: 'Is server.py still running? This page reconnects on its own.' })));
+            drawerBody.replaceChildren(callout('err', 'Can’t reach the Kaki server.', el('p', { text: 'Is server.py still running? This page reconnects on its own.' })));
             return;
         }
         drawer.dataset.tab = id;
@@ -806,11 +807,11 @@
     // ------------------------------------------------------------------ guides
     const TUTORIALS = [
         {
-            id: 'talk', icon: '🎙️', title: 'Talk to Jasmine', mins: 1,
+            id: 'talk', icon: '🎙️', title: 'Talk to Kaki', mins: 1,
             blurb: 'Tap, talk, interrupt. The basics in one minute.',
             steps: [
                 { title: 'Tap the mic', text: 'Press the microphone button once. Your browser asks for microphone access: click Allow.', visual: { type: 'orb', mic: true, states: [['idle', 'Tap to start'], ['listening', 'Listening…']] } },
-                { title: 'Just talk', text: 'Speak naturally. When you pause for about a second and a half, Jasmine starts to answer.', visual: { type: 'orb', caption: 'Hey Jasmine, guess what happened today!', states: [['listening', 'Listening…']] } },
+                { title: 'Just talk', text: 'Speak naturally. When you pause for about a second and a half, Kaki starts to answer.', visual: { type: 'orb', caption: 'Hey Kaki, guess what happened today!', states: [['listening', 'Listening…']] } },
                 { title: 'She thinks, then speaks', text: 'Her voice starts as soon as her first sentence exists, not after the whole reply, so it feels like a real conversation.', visual: { type: 'orb', states: [['thinking', 'Thinking…'], ['speaking', 'Speaking…']], caption: 'Oh? [laugh] Tell me everything!' } },
                 { title: 'Interrupt her any time', text: 'Just start talking while she speaks. She stops mid-sentence and listens, like a person would.', visual: { type: 'orb', states: [['speaking', 'Speaking…'], ['listening', 'Listening…']], caption: 'Wait, actually…' } },
                 { title: 'Rather type?', text: 'Use the message box instead. It works in every browser, even ones that can’t transcribe speech.', visual: { type: 'celebrate', emoji: '⌨️' } },
@@ -823,7 +824,7 @@
             steps: [
                 { title: 'Install Ollama', text: 'Go to ollama.com/download and install it like any other app. It runs quietly in the background.', visual: { type: 'browser', url: 'ollama.com/download', heading: 'Download Ollama', button: 'Download' } },
                 { title: 'Download a model', text: 'Open a terminal (on Windows: press Start, type “cmd”, press Enter), paste this and press Enter. It fetches a small, fast model (about 2 GB).', visual: { type: 'terminal', lines: [['$', 'ollama pull llama3.2'], ['>', 'pulling manifest'], ['>', 'pulling dde5aa3fc5ff… 100% ▕██████████████▏ 2.0 GB'], ['!', 'success']] } },
-                { title: 'Pick Ollama in Jasmine', text: 'Open Settings, then Brain. Choose Ollama and press Test. No key needed.', visual: { type: 'app', tab: 'Brain', cards: ['Gemini', 'Ollama', 'Groq'], pick: 'Ollama', fields: [['Model', 'llama3.2']], button: 'Test', result: '✓ “Hi there! Lovely to meet you.”' } },
+                { title: 'Pick Ollama in Kaki', text: 'Open Settings, then Brain. Choose Ollama and press Test. No key needed.', visual: { type: 'app', tab: 'Brain', cards: ['Gemini', 'Ollama', 'Groq'], pick: 'Ollama', fields: [['Model', 'llama3.2']], button: 'Test', result: '✓ “Hi there! Lovely to meet you.”' } },
                 { title: 'Everything stays on your computer', text: 'Nothing you say leaves your machine. Bigger models (like llama3.1:8b) are smarter but need more memory.', visual: { type: 'celebrate', emoji: '🦙' } },
             ],
         },
@@ -834,8 +835,8 @@
             steps: [
                 { title: 'Open Google AI Studio', text: 'Go to aistudio.google.com/apikey and sign in with any Google account.', visual: { type: 'browser', url: 'aistudio.google.com/apikey', heading: 'API keys', button: 'Create API key' } },
                 { title: 'Create and copy a key', text: 'Click “Create API key”, then copy the key it shows you. It starts with AIza.', visual: { type: 'browser', url: 'aistudio.google.com/apikey', heading: 'Your new API key', button: 'Copy', reveal: 'AIzaSy••••••••••••••••••••••••', revealNote: 'Copied!' } },
-                { title: 'Paste it into Jasmine', text: 'Open Settings, then Brain. Choose Google Gemini, paste the key and press Test.', visual: { type: 'app', tab: 'Brain', cards: ['Gemini', 'Ollama', 'Groq'], pick: 'Gemini', fields: [['API key', 'AIzaSy••••••••••••']], button: 'Test', result: '✓ “Hello! So happy to meet you.”' } },
-                { title: 'Keep it secret', text: 'Your key is saved only on this computer, in jasmine_settings.json. Never share it or commit it to GitHub.', visual: { type: 'celebrate', emoji: '🔐' } },
+                { title: 'Paste it into Kaki', text: 'Open Settings, then Brain. Choose Google Gemini, paste the key and press Test.', visual: { type: 'app', tab: 'Brain', cards: ['Gemini', 'Ollama', 'Groq'], pick: 'Gemini', fields: [['API key', 'AIzaSy••••••••••••']], button: 'Test', result: '✓ “Hello! So happy to meet you.”' } },
+                { title: 'Keep it secret', text: 'Your key is saved only on this computer, in kaki_settings.json. Never share it or commit it to GitHub.', visual: { type: 'celebrate', emoji: '🔐' } },
             ],
         },
         {
@@ -855,9 +856,9 @@
             steps: [
                 { title: 'How the split works', text: 'Your computer runs the app and the brain. A rented GPU runs only her voice and streams the audio back. You pay only while it’s switched on.', visual: { type: 'flow', nodes: [['💻', 'Your laptop', 'app + brain'], ['☁️', 'Cloud GPU', 'voice model']], links: ['sentences →'], back: true, note: 'Audio streams back in 0.3-second pieces, so she starts talking right away.' } },
                 { title: 'Rent a GPU', text: 'Create a RunPod account and add a few dollars of credit. Go to Pods > Deploy and pick any NVIDIA GPU with 8 GB or more.', visual: { type: 'browser', url: 'runpod.io/console/pods', heading: 'Deploy a Pod', fields: ['GPU: RTX A4000 · 16 GB', 'Template: RunPod PyTorch'], button: 'Deploy' } },
-                { title: 'Open port 8001', text: 'Before deploying, click “Edit Template” and add 8001 to “Expose HTTP Ports”. That’s the door Jasmine knocks on.', visual: { type: 'browser', url: 'runpod.io/console/pods', heading: 'Edit Template', fields: ['Expose HTTP Ports: 8888, 8001'], button: 'Set Overrides' } },
+                { title: 'Open port 8001', text: 'Before deploying, click “Edit Template” and add 8001 to “Expose HTTP Ports”. That’s the door Kaki knocks on.', visual: { type: 'browser', url: 'runpod.io/console/pods', heading: 'Edit Template', fields: ['Expose HTTP Ports: 8888, 8001'], button: 'Set Overrides' } },
                 { title: 'Paste one command', text: 'Open the pod’s web terminal (Connect > Start Web Terminal), paste this command, and paste your Hugging Face token when it asks.', visual: { type: 'terminal', title: 'root@runpod', lines: [['$', WORKER_CMD], ['>', 'Installing the voice engine…'], ['>', 'Paste your Hugging Face token (hf_…): ••••••••'], ['!', 'RunPod   https://abc123-8001.proxy.runpod.net'], ['!', 'Worker token:  jw_Xk29…']] } },
-                { title: 'Connect Jasmine', text: 'Copy the RunPod address and the worker token into Settings > Voice > Cloud GPU, then press Test connection.', visual: { type: 'app', tab: 'Voice', cards: ['This PC', 'Cloud GPU', 'Browser'], pick: 'Cloud GPU', fields: [['Worker address', 'https://abc123-8001.proxy.runpod.net'], ['Worker token', 'jw_Xk29••••••']], button: 'Test connection', result: '✓ Connected · RTX A4000 · 16 GB · 84 ms away' } },
+                { title: 'Connect Kaki', text: 'Copy the RunPod address and the worker token into Settings > Voice > Cloud GPU, then press Test connection.', visual: { type: 'app', tab: 'Voice', cards: ['This PC', 'Cloud GPU', 'Browser'], pick: 'Cloud GPU', fields: [['Worker address', 'https://abc123-8001.proxy.runpod.net'], ['Worker token', 'jw_Xk29••••••']], button: 'Test connection', result: '✓ Connected · RTX A4000 · 16 GB · 84 ms away' } },
                 { title: 'Remember to stop the pod', text: 'When you’re done, stop the pod in RunPod so it stops billing. Next time: start it, run the same command, done.', visual: { type: 'celebrate', emoji: '☁️' } },
             ],
         },
@@ -866,8 +867,8 @@
             blurb: 'Talk from your laptop or phone while the voice runs on your desktop.',
             cta: { label: 'Set up Cloud GPU', tab: 'voice', mode: 'remote' },
             steps: [
-                { title: 'Two computers, one Jasmine', text: 'Your gaming PC’s graphics card runs her voice. Any other device on the same Wi-Fi can run the app.', visual: { type: 'flow', nodes: [['💻', 'Laptop', 'app + brain'], ['🖥️', 'Gaming PC', 'voice model']], links: ['same Wi-Fi'], back: true } },
-                { title: 'Start the worker on the PC', text: 'On the gaming PC, download Jasmine and double-click start_worker.bat. It installs everything and prints an address and a token.', visual: { type: 'terminal', title: 'start_worker.bat', lines: [['>', 'Installing the voice engine (first run only)…'], ['>', 'Voice model ready.'], ['!', 'Same Wi-Fi / LAN   http://192.168.1.42:8001'], ['!', 'Worker token:  jw_Pq71…']] } },
+                { title: 'Two computers, one Kaki', text: 'Your gaming PC’s graphics card runs her voice. Any other device on the same Wi-Fi can run the app.', visual: { type: 'flow', nodes: [['💻', 'Laptop', 'app + brain'], ['🖥️', 'Gaming PC', 'voice model']], links: ['same Wi-Fi'], back: true } },
+                { title: 'Start the worker on the PC', text: 'On the gaming PC, download Kaki and double-click start_worker.bat. It installs everything and prints an address and a token.', visual: { type: 'terminal', title: 'start_worker.bat', lines: [['>', 'Installing the voice engine (first run only)…'], ['>', 'Voice model ready.'], ['!', 'Same Wi-Fi / LAN   http://192.168.1.42:8001'], ['!', 'Worker token:  jw_Pq71…']] } },
                 { title: 'Connect from the laptop', text: 'In Settings > Voice > Cloud GPU, paste the LAN address and token, then press Test connection.', visual: { type: 'app', tab: 'Voice', cards: ['This PC', 'Cloud GPU', 'Browser'], pick: 'Cloud GPU', fields: [['Worker address', 'http://192.168.1.42:8001'], ['Worker token', 'jw_Pq71••••••']], button: 'Test connection', result: '✓ Connected · RTX 3080 · 10 GB · 3 ms away' } },
                 { title: 'Away from home?', text: 'A free Cloudflare tunnel gives the PC a private https address: run this on the PC and paste the address it prints.', visual: { type: 'terminal', lines: [['$', 'cloudflared tunnel --url http://localhost:8001'], ['!', 'https://quiet-river-1234.trycloudflare.com']] } },
             ],
@@ -879,11 +880,11 @@
             steps: [
                 { title: 'Accept the model’s terms', text: 'Open huggingface.co/sesame/csm-1b, sign in (free), and click the button to agree to the terms.', visual: { type: 'browser', url: 'huggingface.co/sesame/csm-1b', heading: 'sesame/csm-1b', button: 'Agree and access repository' } },
                 { title: 'Create a Read token', text: 'Go to huggingface.co/settings/tokens, click “Create new token”, choose “Read”, and copy it. It starts with hf_.', visual: { type: 'browser', url: 'huggingface.co/settings/tokens', heading: 'Access Tokens', fields: ['Token type: Read'], button: 'Create token', reveal: 'hf_••••••••••••••••••••••••', revealNote: 'Copied!' } },
-                { title: 'Paste it into Jasmine', text: 'Settings > Voice > This computer: paste the token and press Save. The first download takes a few minutes; after that it’s offline.', visual: { type: 'app', tab: 'Voice', cards: ['This PC', 'Cloud GPU', 'Browser'], pick: 'This PC', fields: [['Hugging Face token', 'hf_••••••••••••']], button: 'Save & use', result: '⏳ Loading the voice model onto your GPU…' } },
+                { title: 'Paste it into Kaki', text: 'Settings > Voice > This computer: paste the token and press Save. The first download takes a few minutes; after that it’s offline.', visual: { type: 'app', tab: 'Voice', cards: ['This PC', 'Cloud GPU', 'Browser'], pick: 'This PC', fields: [['Hugging Face token', 'hf_••••••••••••']], button: 'Save & use', result: '⏳ Loading the voice model onto your GPU…' } },
             ],
         },
         {
-            id: 'how', icon: '⚡', title: 'How Jasmine works', mins: 1,
+            id: 'how', icon: '⚡', title: 'How Kaki works', mins: 1,
             blurb: 'Why she answers so quickly, and how she laughs without changing voice.',
             steps: [
                 { title: 'Four stages, all overlapping', text: 'Your browser turns speech into text. The brain writes a reply word by word. Each finished sentence goes straight to the voice model, which streams audio back.', visual: { type: 'flow', nodes: [['🎙️', 'You', 'speech → text'], ['🧠', 'Brain', 'any LLM'], ['🔊', 'Voice', 'CSM-1B on a GPU']], links: ['words →', 'sentences →'], back: true } },
@@ -1008,7 +1009,7 @@
             const result = el('div', { class: 'jz-mock-result', text: v.result || '' });
             const cursor = fakeCursor();
             const node = el('div', { class: 'jz-app' },
-                el('div', { class: 'jz-mock-head' }, el('span', { class: 'jz-mock-logo' }, el('span', { class: 'jz-brand-orb sm' }), 'Jasmine'), el('span', { class: 'jz-mock-tab', text: v.tab || 'Brain' })),
+                el('div', { class: 'jz-mock-head' }, el('span', { class: 'jz-mock-logo' }, el('span', { class: 'jz-brand-orb sm' }), 'Kaki'), el('span', { class: 'jz-mock-tab', text: v.tab || 'Brain' })),
                 el('div', { class: 'jz-mock-cards' }, cards),
                 el('div', { class: 'jz-mock-form' }, fields.map((f) => f.node), btn, result),
                 cursor);
@@ -1225,7 +1226,7 @@
         let cleanup = null;
         const dots = el('div', { class: 'jz-wiz-dots' }, names.map(() => el('span')));
         const body = el('div', { class: 'jz-wiz-body' });
-        const root = el('div', { class: 'jz-wiz', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Set up Jasmine' },
+        const root = el('div', { class: 'jz-wiz', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Set up Kaki' },
             el('div', { class: 'jz-wiz-card' },
                 el('div', { class: 'jz-wiz-top' }, dots,
                     el('button', { class: 'jz-iconbtn', type: 'button', 'aria-label': 'Close setup', onclick: later }, icon('close'))),
@@ -1251,7 +1252,7 @@
             welcome: () => el('div', { class: 'jz-wiz-step center' },
                 el('div', { class: 'jz-hero-orb' }, el('div', { class: 'jz-orb', dataset: { state: 'speaking' } }),
                     el('div', { class: 'jz-wave' }, Array.from({ length: 24 }, (_, k) => el('span', { style: { '--i': String(k) } })))),
-                el('h2', { class: 'jz-wiz-title', text: 'Hi, I’m Jasmine.' }),
+                el('h2', { class: 'jz-wiz-title', text: 'Hi, I’m Kaki.' }),
                 el('p', { class: 'jz-wiz-lead', text: 'A voice AI that talks like a person: I laugh, I pause, and you can interrupt me. Let’s get me set up. It takes about two minutes.' }),
                 el('div', { class: 'jz-wiz-actions center' },
                     el('button', { class: 'jz-btn primary big', type: 'button', onclick: () => show(1) }, 'Let’s go', icon('next', 'jz-ic xs'))),
@@ -1382,8 +1383,8 @@
         if (!S.settings.onboarded && !store('jz-wizard-later')) openWizard();
     }
 
-    window.JasmineVoice = JasmineVoice;
-    window.JasmineSettings = {
+    window.KakiVoice = KakiVoice;
+    window.KakiSettings = {
         open: openDrawer,
         close: closeDrawer,
         openGuide,

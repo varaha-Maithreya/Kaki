@@ -29,8 +29,8 @@ _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
 
 def _allowed_hosts() -> set:
-    extra = {h.strip().lower() for h in (get_env("JASMINE_ALLOWED_HOSTS") or "").split(",") if h.strip()}
-    bind = (get_env("JASMINE_HOST") or "").strip().lower()
+    extra = {h.strip().lower() for h in (get_env("KAKI_ALLOWED_HOSTS") or "").split(",") if h.strip()}
+    bind = (get_env("KAKI_HOST") or "").strip().lower()
     if bind and bind not in ("0.0.0.0", "::"):
         extra.add(bind)
     return _LOOPBACK | extra
@@ -48,7 +48,7 @@ def untrusted_reason(request: Request) -> Optional[str]:
     host = request.headers.get("host", "")
     hosts = _allowed_hosts()
     if "*" not in hosts and _hostname(host) not in hosts:
-        return "Unknown Host header (set JASMINE_ALLOWED_HOSTS to serve other names)"
+        return "Unknown Host header (set KAKI_ALLOWED_HOSTS to serve other names)"
     origin = request.headers.get("origin")
     if origin and request.method not in ("GET", "HEAD", "OPTIONS"):
         if urlsplit(origin).netloc.lower() != host.lower():

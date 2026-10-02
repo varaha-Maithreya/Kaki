@@ -1,4 +1,4 @@
-# Jasmine 2.0: Supercharged Voice AI with CSM
+# Kaki 2.0: Supercharged Voice AI with CSM
 
 **Goal: Beat Sesame CSM with local, emotional, tool-capable voice AI using CSM + LLM**
 
@@ -24,7 +24,7 @@
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│                           JASMINE 2.0                                        │
+│                           KAKI 2.0                                           │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │                                                                              │
 │  ┌──────────────────────────────────────────────────────────────────────┐   │
@@ -210,7 +210,7 @@ L_emotion = CrossEntropy(predicted_emotion, ground_truth)
 
 ## 6. How We Beat Sesame CSM
 
-| Aspect | CSM | Jasmine 2.0 | Advantage |
+| Aspect | CSM | Kaki 2.0 | Advantage |
 |--------|-----|-------------|------------|
 | Latency | ~300ms | ~100ms | ✅ 3x faster |
 | Emotion depth | Good | MELD+IEMOCAP trained | ✅ More expressive |

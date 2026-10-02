@@ -1,21 +1,21 @@
 {
-  "_readme": "Stock voices anyone can use for free. Each is a 5-20 s reference clip (24 kHz mono WAV) plus its transcript. Jasmine ships with the repo. The designed voices are synthetic: scripts/make_stock_voices.py samples a brand-new voice from CSM with a fixed seed, so no real person's voice is used. Listen to each, and re-roll with --only <id> --seed <n> (then update seed here) until it matches its description. Voices whose clip doesn't exist yet are listed in the Studio as not generated.",
+  "_readme": "Stock voices anyone can use for free. Each is a 5-20 s reference clip (24 kHz mono WAV) plus its transcript. Kaki ships with the repo. The designed voices are synthetic: scripts/make_stock_voices.py samples a brand-new voice from CSM with a fixed seed, so no real person's voice is used. Listen to each, and re-roll with --only <id> --seed <n> (then update seed here) until it matches its description. Voices whose clip doesn't exist yet are listed in the Studio as not generated.",
   "voices": [
     {
-      "id": "jasmine",
-      "name": "Jasmine",
+      "id": "kaki",
+      "name": "Kaki",
       "description": "Bright, expressive, a little sarcastic.",
       "tags": ["warm", "expressive"],
-      "audio": "persona/jasmine.wav",
-      "transcript_file": "persona/jasmine.txt"
+      "audio": "persona/kaki.wav",
+      "transcript_file": "persona/kaki.txt"
     },
     {
-      "id": "jasmine-hushed",
-      "name": "Jasmine Hushed",
-      "description": "Jasmine, low and quiet. For late-night, gentle conversations.",
+      "id": "kaki-hushed",
+      "name": "Kaki Hushed",
+      "description": "Kaki, low and quiet. For late-night, gentle conversations.",
       "tags": ["soft", "intimate"],
-      "audio": "persona/jasmine_sad.wav",
-      "transcript_file": "persona/jasmine_sad.txt"
+      "audio": "persona/kaki_sad.wav",
+      "transcript_file": "persona/kaki_sad.txt"
     },
     {
       "id": "aria",

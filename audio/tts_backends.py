@@ -1,5 +1,5 @@
 """
-Where Jasmine's voice is synthesized. Every backend has the same contract:
+Where Kaki's voice is synthesized. Every backend has the same contract:
 
     synthesize_stream(text, emit, cancel)   blocking; calls emit(int16 mono PCM bytes @ 24 kHz)
                                             for every ~0.3 s of audio as soon as it is decoded
@@ -41,10 +41,10 @@ class TTSError(RuntimeError):
 
 def default_voice():
     """(wav, transcript) of the bundled persona seed, or None if it isn't there."""
-    wav = os.path.join(_ROOT, "persona", "jasmine.wav")
+    wav = os.path.join(_ROOT, "persona", "kaki.wav")
     if not os.path.isfile(wav):
         return None
-    txt = os.path.join(_ROOT, "persona", "jasmine.txt")
+    txt = os.path.join(_ROOT, "persona", "kaki.txt")
     text = None
     if os.path.isfile(txt):
         with open(txt, "r", encoding="utf-8") as f:
@@ -55,8 +55,36 @@ def default_voice():
 _gpu_cache = None
 
 
+def _apple_silicon_gpu():
+    """An Apple Silicon Mac's GPU, if this is one. No torch import; used before torch may exist."""
+    import platform
+
+    if platform.system() != "Darwin" or platform.machine() != "arm64":
+        return None
+    name = "Apple GPU"
+    try:
+        out = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"],
+                             capture_output=True, text=True, timeout=3).stdout.strip()
+        if out:
+            name = out
+    except (OSError, subprocess.SubprocessError):
+        pass
+    mem_gb = None
+    try:
+        out = subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True, timeout=3).stdout.strip()
+        if out:
+            mem_gb = round(int(out) / 1e9, 1)   # unified memory, shared with the rest of the system
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return {"name": name, "vram_gb": mem_gb, "kind": "mps", "unified_memory": True}
+
+
 def detect_gpus():
-    """NVIDIA GPUs on this machine via nvidia-smi (no torch import). [] if none. Cached."""
+    """
+    GPUs on this machine we know how to use, best first: NVIDIA (via nvidia-smi) then Apple
+    Silicon's Metal GPU. No torch import, so this is safe to call before torch may be installed.
+    [] if none. Cached.
+    """
     global _gpu_cache
     if _gpu_cache is not None:
         return _gpu_cache
@@ -69,11 +97,23 @@ def detect_gpus():
             for line in out.strip().splitlines():
                 name, _, mem = line.partition(",")
                 if name.strip():
-                    gpus.append({"name": name.strip(), "vram_gb": round(float(mem.strip() or 0) / 1024, 1)})
+                    gpus.append({"name": name.strip(), "vram_gb": round(float(mem.strip() or 0) / 1024, 1), "kind": "cuda"})
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
+    if not gpus:
+        apple = _apple_silicon_gpu()
+        if apple:
+            gpus.append(apple)
     _gpu_cache = gpus
     return gpus
+
+
+def default_device() -> str:
+    """Best guess for KAKI_DEVICE on this machine: an NVIDIA GPU, else Apple Silicon's GPU, else CPU."""
+    gpus = detect_gpus()
+    if gpus:
+        return "mps" if gpus[0].get("kind") == "mps" else "cuda"
+    return "cpu"
 
 
 def prepare_clip(path: str) -> str:
@@ -131,13 +171,22 @@ class LocalTTS:
             import torch
         except ImportError:
             raise TTSError("The voice engine isn't installed on this computer.",
-                           "Re-run start.bat / start.sh on a machine with an NVIDIA GPU, or switch "
-                           "Voice to Cloud GPU or Browser voice in Settings.") from None
+                           "Re-run start.bat / start.sh, or switch Voice to Cloud GPU or "
+                           "Browser voice in Settings.") from None
         if device.startswith("cuda") and not torch.cuda.is_available():
             raise TTSError("No usable NVIDIA GPU was found on this computer.",
                            "Switch Voice to Cloud GPU or Browser voice in Settings. If you do have an "
                            "NVIDIA card, update its driver and re-run the start script.")
-        os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "max_split_size_mb:128")
+        if device == "mps" and not (hasattr(torch.backends, "mps") and torch.backends.mps.is_available()):
+            raise TTSError("This Mac's GPU (Metal) isn't available to PyTorch.",
+                           "Update macOS and re-run start.sh, or switch Voice to Cloud GPU or "
+                           "Browser voice in Settings.")
+        if device == "mps":
+            # CSM has custom ops without an MPS kernel yet; fall back to CPU for just those ops
+            # instead of crashing outright. Slower for that one op, not for the whole model.
+            os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+        else:
+            os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "max_split_size_mb:128")
         from audio.model import CSMAudioGenerator
 
         self.device = device
@@ -148,7 +197,7 @@ class LocalTTS:
             raise _explain_load_error(e) from e
 
         if device.startswith("cuda"):
-            if get_env("JASMINE_USE_JACOBI") == "1":
+            if get_env("KAKI_USE_JACOBI") == "1":
                 # The shipped head mispronounces (it produced the same wrong sentence for any input);
                 # keep it opt-in until it is retrained and verified with an STT round-trip.
                 self.csm.apply_jacobi_head(checkpoint)
@@ -204,6 +253,10 @@ class LocalTTS:
             props = torch.cuda.get_device_properties(idx)
             out.update(gpu=props.name, vram_gb=round(props.total_memory / 1e9, 1),
                        vram_used_gb=round(torch.cuda.memory_reserved(idx) / 1e9, 1))
+        elif self.device == "mps":
+            apple = _apple_silicon_gpu()
+            if apple:
+                out.update(gpu=apple["name"], vram_gb=apple["vram_gb"])
         return out
 
     def _log_vram(self, label=""):
@@ -218,6 +271,8 @@ class LocalTTS:
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
+        elif self.device == "mps" and hasattr(torch, "mps"):
+            torch.mps.empty_cache()
 
 
 def _clip_payload(path: str) -> dict:
@@ -267,7 +322,7 @@ class RemoteTTS:
             raise TTSError("The GPU worker rejected the token.",
                            "Copy the token printed by gpu_worker.py (it's also saved in .worker_token on that machine).")
         if r.status_code == 404:
-            raise TTSError("That address answered, but it isn't a Jasmine GPU worker.",
+            raise TTSError("That address answered, but it isn't a Kaki GPU worker.",
                            "Check the address points at the worker's port (8001 by default).")
         if r.status_code == 503:
             raise TTSError("The GPU worker is still loading the voice model.", "Give it a minute.")
@@ -287,7 +342,7 @@ class RemoteTTS:
         try:
             info = r.json()
         except ValueError:
-            raise TTSError("That address answered, but it isn't a Jasmine GPU worker.",
+            raise TTSError("That address answered, but it isn't a Kaki GPU worker.",
                            "Check the address points at the worker's port (8001 by default).") from None
         info["latency_ms"] = int((time.time() - t0) * 1000)
         self.last_info = info

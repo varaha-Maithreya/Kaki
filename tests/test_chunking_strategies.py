@@ -28,11 +28,11 @@ def main():
     csm = CSMAudioGenerator("sesame/csm-1b", device=device)
     
     long_text = get_long_text()
-    reference_audio = "persona/jasmine.wav" if os.path.exists("persona/jasmine.wav") else None
+    reference_audio = "persona/kaki.wav" if os.path.exists("persona/kaki.wav") else None
     
     reference_text = None
-    if reference_audio and os.path.exists("persona/jasmine.txt"):
-        with open("persona/jasmine.txt", "r", encoding="utf-8") as f:
+    if reference_audio and os.path.exists("persona/kaki.txt"):
+        with open("persona/kaki.txt", "r", encoding="utf-8") as f:
             reference_text = f.read().strip()
             
     print(f"\n[Test Text Loaded]: {len(long_text.split())} words, {len(long_text)} characters.")

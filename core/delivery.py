@@ -1,7 +1,7 @@
 """
 Delivery: how the brain's emotional intent becomes sound, without ever changing the voice.
 
-The voice identity is fixed by the persona seed (persona/jasmine.wav + .txt) and is the same for
+The voice identity is fixed by the persona seed (persona/kaki.wav + .txt) and is the same for
 every utterance. The brain (the CRM agent) controls *delivery* with a small closed vocabulary of
 inline tags plus ordinary punctuation:
 

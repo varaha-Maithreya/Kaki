@@ -1,10 +1,10 @@
 """
-Brains: what decides the words Jasmine says. The voice pipeline only needs two methods:
+Brains: what decides the words Kaki says. The voice pipeline only needs two methods:
 
     sentences(user_text, session_id, cancel) -> iterator of speakable sentences, as they are written
     remember(session_id, user_text, spoken)  -> record what was actually delivered
 
-LLMBrain talks to any chat model (Ollama, Gemini, OpenAI, Claude, Groq ...) with Jasmine's persona
+LLMBrain talks to any chat model (Ollama, Gemini, OpenAI, Claude, Groq ...) with Kaki's persona
 prompt. CrmBrain hands the whole turn to the CRM eve agent, which owns persona, memory and tools.
 """
 
@@ -19,7 +19,7 @@ from core.llm import LLMConfig, stream_chat
 MAX_SESSIONS = 100
 MAX_TURNS = 16          # exchanges of history kept per conversation
 
-DEFAULT_SYSTEM_PROMPT = """You are Jasmine: warm, witty, quick, a little playful, and genuinely curious about the person you're talking to.
+DEFAULT_SYSTEM_PROMPT = """You are Kaki: warm, witty, quick, a little playful, and genuinely curious about the person you're talking to.
 
 You are SPEAKING out loud in a real-time voice conversation, so:
 - Keep replies short: usually one to three sentences. Go longer only when asked.
@@ -37,6 +37,10 @@ You can shape HOW you sound with these exact inline tags, and only these:
 Rules: never narrate actions (no *sighs*, no (laughs)); place tags inside sentences where a person
 would actually make the sound; use them sparingly, matching your mood.
 Example: "Oh, [laugh] that's wonderful! I... [pause] honestly didn't see that coming."
+
+If you genuinely need to speak at length (a real story, reciting something, working through
+something step by step) and want it delivered as one continuous voice instead of choppy short
+clips, start that reply with [long]. Use it deliberately -- most replies should stay short.
 """
 
 
@@ -82,7 +86,7 @@ class LLMBrain:
 
 class CrmBrain:
     """
-    The CRM eve agent as Jasmine's mind: it owns the persona, memory, tools and emotional delivery.
+    The CRM eve agent as Kaki's mind: it owns the persona, memory, tools and emotional delivery.
     There is no local fallback: if the agent is unreachable or misconfigured, the turn fails rather
     than answering out of character from a bare model.
     """
@@ -115,7 +119,7 @@ class CrmBrain:
             c = self._clients.get(session_id)
             if c is None:
                 c = self._clients[session_id] = CrmAgentClient(
-                    base_url=self._base_url, secret=self._secret, user_id="jasmine-web", name="Jasmine")
+                    base_url=self._base_url, secret=self._secret, user_id="kaki-web", name="Kaki")
                 self._fresh.add(session_id)
                 while len(self._clients) > MAX_SESSIONS:
                     old, _ = self._clients.popitem(last=False)

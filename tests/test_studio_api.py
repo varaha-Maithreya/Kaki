@@ -11,19 +11,21 @@ from core import config
 from tests.test_studio_store import WHATSAPP, keypair, license_for
 
 config.load_env()
-H = {"X-Jasmine-Studio": "1"}
+H = {"X-Kaki-Studio": "1"}
 
 
 class FakeEngine:
+    """
+    No set_system_prompt: personality is owned by the CRM, not the engine (core/persona_bridge.py).
+    If persona_routes ever calls it again, tests should fail loudly rather than silently pass.
+    """
+
     def __init__(self):
-        self.voice, self.prompt, self.busy, self.tts = "unset", "unset", False, object()
+        self.voice, self.busy, self.tts = "unset", False, object()
         self.voice_state = {"state": "ready"}
 
     def set_voice(self, path, text=None, when_idle=False):
         self.voice = (path, text, when_idle)
-
-    def set_system_prompt(self, text):
-        self.prompt = text
 
     def synthesize(self, text, ref_audio_path, ref_text):
         return np.zeros(4800, dtype="<i2").tobytes(), 24000
@@ -31,9 +33,9 @@ class FakeEngine:
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
-    monkeypatch.setenv("JASMINE_STUDIO_DIR", str(tmp_path))
-    monkeypatch.setenv("JASMINE_STUDIO_TRANSCRIBE", "0")
-    for var in ("JASMINE_LICENSE", "JASMINE_LICENSE_PUBLIC_KEY", "JASMINE_ALLOWED_HOSTS"):
+    monkeypatch.setenv("KAKI_STUDIO_DIR", str(tmp_path))
+    monkeypatch.setenv("KAKI_STUDIO_TRANSCRIBE", "0")
+    for var in ("KAKI_LICENSE", "KAKI_LICENSE_PUBLIC_KEY", "KAKI_ALLOWED_HOSTS"):
         monkeypatch.delenv(var, raising=False)
     engine = FakeEngine()
     monkeypatch.setitem(sys.modules, "core.engine", types.SimpleNamespace(engine=engine))
@@ -47,7 +49,7 @@ def env(tmp_path, monkeypatch):
 
 def unlock(env, plan="creator"):
     key, public = keypair()
-    env.monkeypatch.setenv("JASMINE_LICENSE_PUBLIC_KEY", public)
+    env.monkeypatch.setenv("KAKI_LICENSE_PUBLIC_KEY", public)
     r = env.client.post("/api/studio/plan/license", json={"token": license_for(key, plan=plan)}, headers=H)
     assert r.status_code == 200, r.text
 
@@ -80,20 +82,26 @@ def test_foreign_host_header_is_refused(env):
 
 # ---------------------------------------------------------------- personas + engine
 
-def test_activating_a_persona_hands_voice_and_brief_to_the_engine(env):
+def test_activating_a_persona_applies_voice_but_not_personality(env):
+    """
+    Voice goes to the engine immediately. Personality does NOT: it's owned by the CRM, which has
+    no endpoint for it yet, so persona_bridge.push_persona reports "not synced" honestly instead
+    of the Studio pretending the brain heard about the switch (or, worse, faking it via a text
+    preface the CRM never agreed to).
+    """
     c = env.client
-    p = c.post("/api/studio/personas", json={"name": "Nova", "voice_id": "jasmine-hushed"}, headers=H).json()
-    r = c.post(f"/api/studio/personas/{p['id']}/activate", headers=H)
-    assert r.status_code == 200 and r.json()["applied"]["live"]
+    p = c.post("/api/studio/personas", json={"name": "Nova", "voice_id": "kaki-hushed"}, headers=H).json()
+    r = c.post(f"/api/studio/personas/{p['id']}/activate", headers=H).json()
+    assert r["applied"]["live"] and r["applied"]["personality_synced"] is False
+    assert "aren't wired to the brain yet" in r["applied"]["note"]
     path, _text, when_idle = env.engine.voice
-    assert path.endswith("jasmine_sad.wav") and when_idle is True
-    assert "you are Nova" in env.engine.prompt
+    assert path.endswith("kaki_sad.wav") and when_idle is True
+    assert not hasattr(env.engine, "prompt")  # never called set_system_prompt
 
-    # Editing the active persona goes live; switching back to factory Jasmine restores the native prompt.
-    c.put(f"/api/studio/personas/{p['id']}", json={"tagline": "Night owl", "base_version": 1}, headers=H)
-    assert "Night owl" in env.engine.prompt
-    c.post("/api/studio/personas/jasmine/activate", headers=H)
-    assert env.engine.prompt is None and env.engine.voice[0] is None
+    # Factory Kaki has no brief to sync, so she reports synced (nothing needed doing).
+    c.post("/api/studio/personas/kaki/activate", headers=H)
+    state = c.get("/api/studio/state").json()
+    assert state["applied"]["personality_synced"] is True and env.engine.voice[0] is None
 
 
 def test_stale_save_is_a_409(env):
@@ -120,7 +128,7 @@ def test_export_then_import(env):
     c = env.client
     p = c.post("/api/studio/personas", json={"name": "Echo"}, headers=H).json()
     r = c.get(f"/api/studio/personas/{p['id']}/export")
-    assert 'filename="Echo.jasmine-persona.json"' in r.headers["content-disposition"]
+    assert 'filename="Echo.kaki-persona.json"' in r.headers["content-disposition"]
     imported = c.post("/api/studio/personas/import", files={"file": ("e.json", r.content, "application/json")}, headers=H)
     assert imported.status_code == 200 and imported.json()["name"] == "Echo (imported)"
 
@@ -130,9 +138,9 @@ def test_export_then_import(env):
 def test_stock_voices_listed_and_sample_served(env):
     body = env.client.get("/api/studio/voices").json()
     ids = {v["id"]: v for v in body["stock"]}
-    assert ids["jasmine"]["available"] and "audio_path" not in ids["jasmine"]
+    assert ids["kaki"]["available"] and "audio_path" not in ids["kaki"]
     assert body["clone"]["allowed"] is False
-    r = env.client.get("/api/studio/voices/jasmine/sample")
+    r = env.client.get("/api/studio/voices/kaki/sample")
     assert r.status_code == 200 and r.content[:4] == b"RIFF"
 
 
@@ -170,7 +178,7 @@ def test_live_clone_with_consent_phrase_then_lock_on_expiry(env):
     assert c.post(f"/api/studio/personas/{p['id']}/activate", headers=H).status_code == 402
     assert c.post(f"/api/studio/voices/{voice['id']}/preview", json={"text": "Hello"}, headers=H).status_code == 402
     state = c.get("/api/studio/state").json()
-    assert state["applied"]["voice_id"] == "jasmine" and "Creator" in state["applied"]["note"]
+    assert state["applied"]["voice_id"] == "kaki" and "Creator" in state["applied"]["note"]
 
 
 def test_clone_rejects_bad_audio_and_missing_consent(env):
@@ -213,11 +221,11 @@ def test_clone_limit_per_plan(env, monkeypatch):
     assert post().status_code == 402
 
 
-def test_deleting_a_voice_moves_its_personas_to_jasmine(env):
+def test_deleting_a_voice_moves_its_personas_to_kaki(env):
     unlock(env)
     c = env.client
     v = c.post("/api/studio/voices/clone", headers=H, files={"audio": ("a.wav", speech_wav(), "audio/wav")},
                data={"name": "V", "method": "upload", "consent_name": "Maitreya", "consent_confirmed": "true"}).json()
     p = c.post("/api/studio/personas", json={"name": "P", "voice_id": v["id"]}, headers=H).json()
     assert c.delete(f"/api/studio/voices/{v['id']}", headers=H).status_code == 200
-    assert c.get(f"/api/studio/personas/{p['id']}").json()["voice_id"] == "jasmine"
+    assert c.get(f"/api/studio/personas/{p['id']}").json()["voice_id"] == "kaki"

@@ -1,5 +1,5 @@
 """
-One interface to every LLM Jasmine can think with.
+One interface to every LLM Kaki can think with.
 
 Nearly every provider speaks one of two wire protocols, so two small HTTP clients cover them all:
   - OpenAI-compatible chat completions: OpenAI, Gemini, Groq, OpenRouter, DeepSeek, Mistral, Together,
@@ -19,7 +19,7 @@ import requests
 
 from core.chunker import SentenceChunker
 
-APP_URL = "https://github.com/varaha-Maithreya/Jasmine"
+APP_URL = "https://github.com/varaha-Maithreya/Kaki"
 
 
 @dataclass(frozen=True)
@@ -68,7 +68,7 @@ PROVIDERS: Dict[str, Provider] = {p.id: p for p in [
              "meta-llama/llama-3.3-70b-instruct", env_key="OPENROUTER_API_KEY", key_url="https://openrouter.ai/keys",
              blurb="Hundreds of models from every lab behind one key.",
              tags=("Pay as you go",)),
-    Provider("custom", "Custom server", "openai", "", "", needs_key=False, env_key="JASMINE_LLM_API_KEY",
+    Provider("custom", "Custom server", "openai", "", "", needs_key=False, env_key="KAKI_LLM_API_KEY",
              blurb="Any OpenAI-compatible endpoint: vLLM, llama.cpp, Jan, DeepSeek, Mistral, Together...",
              tags=("Advanced",)),
     Provider("crm", "CRM agent", "crm", "http://127.0.0.1:2000", "", env_key="AGENT_BRIDGE_SECRET",
@@ -255,7 +255,7 @@ def _openai_headers(cfg: LLMConfig) -> dict:
     if cfg.api_key:
         h["Authorization"] = f"Bearer {cfg.api_key}"
     if cfg.provider == "openrouter":
-        h["HTTP-Referer"], h["X-Title"] = APP_URL, "Jasmine"
+        h["HTTP-Referer"], h["X-Title"] = APP_URL, "Kaki"
     return h
 
 
@@ -355,7 +355,7 @@ def list_models(cfg: LLMConfig) -> List[str]:
     try:
         items = resp.json().get("data") or []
     except (ValueError, AttributeError):
-        raise LLMError(f"{spec.name} returned a model list Jasmine couldn't read.", "Type the model name instead.")
+        raise LLMError(f"{spec.name} returned a model list Kaki couldn't read.", "Type the model name instead.")
     ids = []
     for item in items:
         mid = str(item.get("id") or "").removeprefix("models/")
@@ -368,7 +368,7 @@ def list_models(cfg: LLMConfig) -> List[str]:
 def probe(cfg: LLMConfig) -> dict:
     """Send a tiny prompt and time it. Used by the GUI's Test button."""
     messages = [
-        {"role": "system", "content": "You are Jasmine, a friendly voice assistant. Reply in one short, warm sentence."},
+        {"role": "system", "content": "You are Kaki, a friendly voice assistant. Reply in one short, warm sentence."},
         {"role": "user", "content": "Say hello to me in under ten words."},
     ]
     t0 = time.time()

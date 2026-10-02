@@ -27,8 +27,8 @@ WHATSAPP = "\n".join([
 
 @pytest.fixture(autouse=True)
 def studio_dir(tmp_path, monkeypatch):
-    monkeypatch.setenv("JASMINE_STUDIO_DIR", str(tmp_path))
-    for var in ("JASMINE_LICENSE", "JASMINE_LICENSE_PUBLIC_KEY", "JASMINE_CHECKOUT_URL"):
+    monkeypatch.setenv("KAKI_STUDIO_DIR", str(tmp_path))
+    for var in ("KAKI_LICENSE", "KAKI_LICENSE_PUBLIC_KEY", "KAKI_CHECKOUT_URL"):
         monkeypatch.delenv(var, raising=False)
     return tmp_path
 
@@ -41,7 +41,7 @@ def keypair():
 
 def license_for(key, plan="creator", exp_in=3600, **claims):
     now = int(time.time())
-    return jwt.encode({"iss": "jasmine-billing", "aud": "jasmine-studio", "sub": "cus_1", "plan": plan,
+    return jwt.encode({"iss": "kaki-billing", "aud": "kaki-studio", "sub": "cus_1", "plan": plan,
                        "iat": now, "exp": now + exp_in, **claims}, key, algorithm="EdDSA")
 
 
@@ -53,7 +53,7 @@ def hs256_signed_with(secret: str) -> str:
         return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
     now = int(time.time())
     head = b64(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
-    body = b64(json.dumps({"iss": "jasmine-billing", "aud": "jasmine-studio", "sub": "x", "plan": "studio",
+    body = b64(json.dumps({"iss": "kaki-billing", "aud": "kaki-studio", "sub": "x", "plan": "studio",
                            "iat": now, "exp": now + 60}).encode())
     sig = hmac.new(secret.encode(), f"{head}.{body}".encode(), hashlib.sha256).digest()
     return f"{head}.{body}.{b64(sig)}"
@@ -122,10 +122,10 @@ def test_pdf_text_extraction():
 
 # ---------------------------------------------------------------- personas
 
-def test_builtin_jasmine_exists_is_active_and_has_no_brief():
+def test_builtin_kaki_exists_is_active_and_has_no_brief():
     listed = personas.list_personas()
-    assert listed[0]["id"] == "jasmine" and listed[0]["active"] and listed[0]["factory"]
-    assert personas.build_brief("jasmine") is None
+    assert listed[0]["id"] == "kaki" and listed[0]["active"] and listed[0]["factory"]
+    assert personas.build_brief("kaki") is None
 
 
 def test_create_save_versions_and_conflicts():
@@ -148,15 +148,15 @@ def test_values_are_clamped_and_validated():
     with pytest.raises(StudioError):
         personas.create({"name": "Bad voice", "voice_id": "../../etc"})
     with pytest.raises(NotFound):
-        personas.get("../jasmine")
+        personas.get("../kaki")
 
 
-def test_editing_jasmine_produces_a_brief_and_factory_reset_removes_it():
-    personas.update("jasmine", {"traits": {"wit": 10}})
-    brief = personas.build_brief("jasmine")
+def test_editing_kaki_produces_a_brief_and_factory_reset_removes_it():
+    personas.update("kaki", {"traits": {"wit": 10}})
+    brief = personas.build_brief("kaki")
     assert brief and "Very earnest." in brief
-    personas.reset("jasmine")
-    assert personas.build_brief("jasmine") is None
+    personas.reset("kaki")
+    assert personas.build_brief("kaki") is None
 
 
 def test_brief_includes_learned_style_and_stays_within_budget():
@@ -169,14 +169,14 @@ def test_brief_includes_learned_style_and_stays_within_budget():
     assert len(brief) <= personas.MAX_BRIEF_CHARS
 
 
-def test_active_persona_delete_falls_back_to_jasmine():
+def test_active_persona_delete_falls_back_to_kaki():
     p = personas.create({"name": "Temp"})
     personas.set_active(p["id"])
     assert personas.active_id() == p["id"]
     personas.delete(p["id"])
-    assert personas.active_id() == "jasmine"
+    assert personas.active_id() == "kaki"
     with pytest.raises(StudioError):
-        personas.delete("jasmine")
+        personas.delete("kaki")
 
 
 def test_drafts_cannot_be_activated():
@@ -191,7 +191,7 @@ def test_export_import_round_trip_drops_cloned_voice():
     p = personas.create({"name": "Echo", "voice_id": "v_0123456789ab"})
     personas.add_source(p["id"], "chat.txt", WHATSAPP.encode())
     bundle = personas.export_bundle(p["id"])
-    assert bundle["persona"]["voice_id"] == "jasmine"
+    assert bundle["persona"]["voice_id"] == "kaki"
     copy = personas.import_bundle(bundle)
     assert copy["name"] == "Echo (imported)" and len(copy["sources"]) == 1
     assert copy["sources"][0]["speaker"] == "Priya"
@@ -217,7 +217,7 @@ def test_free_plan_without_configuration():
 
 def test_valid_license_unlocks_cloning(monkeypatch):
     key, public = keypair()
-    monkeypatch.setenv("JASMINE_LICENSE_PUBLIC_KEY", public)
+    monkeypatch.setenv("KAKI_LICENSE_PUBLIC_KEY", public)
     plan = entitlements.install(license_for(key, name="Maitreya"))
     assert plan["plan"] == "creator" and plan["licensed_to"] == "Maitreya"
     entitlements.require(entitlements.VOICE_CLONE)
@@ -226,7 +226,7 @@ def test_valid_license_unlocks_cloning(monkeypatch):
 
 def test_forged_expired_and_symmetric_licenses_are_rejected(monkeypatch):
     key, public = keypair()
-    monkeypatch.setenv("JASMINE_LICENSE_PUBLIC_KEY", public)
+    monkeypatch.setenv("KAKI_LICENSE_PUBLIC_KEY", public)
     other, _ = keypair()
     for bad in (license_for(other), license_for(key, exp_in=-3600), license_for(key, plan="enterprise"),
                 hs256_signed_with(public)):
@@ -237,7 +237,7 @@ def test_forged_expired_and_symmetric_licenses_are_rejected(monkeypatch):
 
 def test_expired_stored_license_reports_error_and_locks(monkeypatch, studio_dir):
     key, public = keypair()
-    monkeypatch.setenv("JASMINE_LICENSE_PUBLIC_KEY", public)
+    monkeypatch.setenv("KAKI_LICENSE_PUBLIC_KEY", public)
     (studio_dir / "license.jwt").write_text(license_for(key, exp_in=-3600))
     plan = entitlements.current_plan()
     assert plan["plan"] == "free" and "expired" in plan["error"]

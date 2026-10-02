@@ -1,5 +1,5 @@
 """
-Memory Manager for Jasmine 2.0
+Memory Manager for Kaki 2.0
 Integrates with TencentCloud/TencentDB-Agent-Memory to handle conversational state and memory.
 """
 
@@ -18,7 +18,7 @@ except ImportError:
     MemoryCore = None
 
 class MemoryManager:
-    def __init__(self, agent_id: str = "jasmine_quirky"):
+    def __init__(self, agent_id: str = "kaki_quirky"):
         self.agent_id = agent_id
         self.memory_store = []
         self.core = None
