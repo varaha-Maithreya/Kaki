@@ -26,8 +26,8 @@ from transformers import AutoModelForTextToWaveform, AutoProcessor
 
 def prepare_inputs(model, processor, device):
     """Prepare standard test inputs."""
-    ref_audio, _ = sf.read("persona/jasmine.wav")
-    with open("persona/jasmine.txt", "r", encoding="utf-8") as f:
+    ref_audio, _ = sf.read("persona/kaki.wav")
+    with open("persona/kaki.txt", "r", encoding="utf-8") as f:
         ref_text = f.read().strip()
     
     test_sentence = "Oh, goody, another tale of a shiny man in metal pants going up against a giant, misunderstood reptile."

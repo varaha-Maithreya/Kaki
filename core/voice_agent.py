@@ -4,7 +4,7 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 import uuid
 from audio.voice_capture import VoiceDetector
 from audio.stt_engine import STTEngine
-from audio.model import Jasmine2Pipeline
+from audio.model import Kaki2Pipeline
 from audio.voice_player import AudioPlayer
 from emotion.simulated_body import SimulatedBody
 from emotion.emotional_mind import EmotionalMind, ComplexMemory, EmotionPromptFormatter, Personality, Stimulus
@@ -30,14 +30,14 @@ def main():
     mind = EmotionalMind(body, personality)
     prompt_formatter = EmotionPromptFormatter(mind)
     
-    print("Initializing Jasmine Pipeline (CSM-1B + Gemini)...")
-    pipeline = Jasmine2Pipeline(gemini_api_key=api_key)
+    print("Initializing Kaki Pipeline (CSM-1B + Gemini)...")
+    pipeline = Kaki2Pipeline(gemini_api_key=api_key)
 
     # Generated code only runs after the user reads it and types "yes" (and only if
-    # JASMINE_ENABLE_CODE_EXEC=1). Voice-only approval would be spoofable by any nearby audio.
+    # KAKI_ENABLE_CODE_EXEC=1). Voice-only approval would be spoofable by any nearby audio.
     def confirm_code(code: str) -> bool:
         bar = "-" * 40
-        print(f"\n[Approval needed] Jasmine wants to run this script:\n{bar}\n{code}\n{bar}")
+        print(f"\n[Approval needed] Kaki wants to run this script:\n{bar}\n{code}\n{bar}")
         return input("Run it? Type 'yes' to approve: ").strip().lower() == "yes"
 
     if pipeline.dynamic_agent:
@@ -63,7 +63,7 @@ def main():
     
     history = []
     sys_prompt = (
-        "You are Jasmine, a highly expressive, natural-sounding, and slightly sarcastic AI assistant. "
+        "You are Kaki, a highly expressive, natural-sounding, and slightly sarcastic AI assistant. "
         "Keep responses brief and conversational. Speak directly like a human with strong emotions. "
         "Use expressive punctuation like '...', '!', and '?'. "
         "<PARALINGUISTIC_DIRECTIVES>\n"
@@ -86,17 +86,17 @@ def main():
     )
     history.append({"role": "system", "content": sys_prompt})
     
-    reference_audio = "persona/jasmine.wav" if os.path.exists("persona/jasmine.wav") else None
+    reference_audio = "persona/kaki.wav" if os.path.exists("persona/kaki.wav") else None
     reference_text = None
-    if reference_audio and os.path.exists("persona/jasmine.txt"):
-        with open("persona/jasmine.txt", "r", encoding="utf-8") as f:
+    if reference_audio and os.path.exists("persona/kaki.txt"):
+        with open("persona/kaki.txt", "r", encoding="utf-8") as f:
             reference_text = f.read().strip()
     
     print("\n" + "="*50)
     pipeline.csm.player = player  # one output stream for TTS, fillers and skill replies
     if reference_audio:
         pipeline.csm.set_persona(reference_audio, reference_text)  # consistent voice, cached prefill
-    print("Jasmine Voice Agent is ready! Speak into your microphone.")
+    print("Kaki Voice Agent is ready! Speak into your microphone.")
     print("="*50 + "\n")
     
     # Streaming client for the CRM eve agent (bridge JWT signed with AGENT_BRIDGE_SECRET)
@@ -166,13 +166,13 @@ def main():
             if route["mode"] == "dynamic_skill" and pipeline.dynamic_agent:
                 text_response = pipeline.dynamic_agent.execute(user_text)
                 emotion = pipeline._detect_emotion(user_text, affect)
-                print(f"Jasmine (Skill): {text_response}")
+                print(f"Kaki (Skill): {text_response}")
                 puppeteer.stream_to_audio(iter([text_response]))
                 
-                chat_history_window.append(f"Jasmine: {text_response}")
+                chat_history_window.append(f"Kaki: {text_response}")
             else:
                 # Forward to CRM Native Agent and speak the reply *as it streams in*
-                print("Jasmine (thinking via CRM)...", flush=True)
+                print("Kaki (thinking via CRM)...", flush=True)
 
                 # We inject the RAG memory graph, transient mood, and long-term relationship bond
                 contextual_prompt = "\n".join(
@@ -190,8 +190,8 @@ def main():
                     text_response = "".join(reply_parts).strip() or "I heard you, but I didn't get anything back from my CRM brain."
                     if not reply_parts:
                         puppeteer.stream_to_audio(iter([text_response]))
-                    print(f"Jasmine (CRM): {text_response}")
-                    chat_history_window.append(f"Jasmine: {text_response}")
+                    print(f"Kaki (CRM): {text_response}")
+                    chat_history_window.append(f"Kaki: {text_response}")
 
                     # 3. Experience (Construct Emotion)
                     emotion = pipeline._detect_emotion(text_response, affect)
@@ -203,10 +203,10 @@ def main():
                     body.trigger_punishment(0.4)  # Decrease valence
 
                     fallback = "I'm sorry, I couldn't reach my CRM brain right now."
-                    chat_history_window.append(f"Jasmine: {fallback}")
+                    chat_history_window.append(f"Kaki: {fallback}")
                     puppeteer.stream_to_audio(iter([fallback]))
 
-            # Finish speaking before listening again, so the mic doesn't hear Jasmine herself.
+            # Finish speaking before listening again, so the mic doesn't hear Kaki herself.
             player.wait()
 
             # Keep sliding window capped at 20 messages (10 exchanges)

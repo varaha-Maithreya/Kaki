@@ -1,6 +1,6 @@
 @echo off
 echo ========================================
-echo Jasmine 2.0 Setup
+echo Kaki 2.0 Setup
 echo ========================================
 echo.
 

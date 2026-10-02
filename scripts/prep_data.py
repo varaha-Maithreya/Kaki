@@ -30,7 +30,7 @@ CLIENT = OpenAI(
     api_key=API_KEY
 )
 def format_with_llm(dialogue_block):
-    prompt = f"""You are a data processing agent for the Jasmine AI project. 
+    prompt = f"""You are a data processing agent for the Kaki AI project. 
     Convert the following raw dialogue data into a clean script format.
     
     Rules:

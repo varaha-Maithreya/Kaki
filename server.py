@@ -6,34 +6,39 @@ import threading
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from core.config import get_env, load_env
+from core.engine import engine
+from core.settings_routes import router as settings_router, untrusted_reason
 
 load_env()
 
 MAX_TEXT_CHARS = 1000
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 
-pipeline = None
 # The GPU can only do one reply at a time; queueing beyond this is refused instead of piling up.
 _reply_slots = asyncio.Semaphore(2)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global pipeline
-    from audio.pipeline import CSMPipeline  # heavy import (torch); keep out of module import time
-
-    print("Initializing Jasmine CSMPipeline...")
-    pipeline = await asyncio.to_thread(CSMPipeline, device=get_env("JASMINE_DEVICE", "cuda"))
-    print("Pipeline Ready.")
+    # Starts the brain immediately and the voice model in the background, so the server (and the
+    # GUI) come up instantly instead of blocking on a multi-GB model load. core/engine.py owns
+    # everything that can change live from Settings: which brain answers, and where the voice runs.
+    print("Starting Kaki...")
+    engine.start()
+    print(f"Ready. Brain: {engine.settings.brain_provider or '(not configured)'} - "
+          f"Voice: {engine.settings.voice['mode']}")
     yield
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+# The CRM tab (when present) iframes the CRM app itself; everything else stays locked to same-origin.
+_CRM_APP_URL = get_env("CRM_APP_URL", "http://127.0.0.1:3000")
 
 
 @app.middleware("http")
@@ -45,9 +50,39 @@ async def security_headers(request: Request, call_next):
     response.headers["Permissions-Policy"] = "microphone=(self)"
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; style-src 'self' https://fonts.googleapis.com; "
-        "font-src https://fonts.gstatic.com; media-src 'self' blob:; connect-src 'self'"
+        "font-src https://fonts.gstatic.com; media-src 'self' blob:; connect-src 'self'; "
+        f"frame-src {_CRM_APP_URL}"
     )
     return response
+
+
+@app.middleware("http")
+async def local_only_guard(request: Request, call_next):
+    """
+    The API has no login (it binds to loopback by default), so it must not trust a Host header
+    that could route here via DNS rebinding, nor a write request whose Origin says another site.
+    Static files (the UI itself) are exempt: a fresh tab has no meaningful Origin to check yet.
+    """
+    if request.url.path.startswith("/api/"):
+        reason = untrusted_reason(request)
+        if reason:
+            return JSONResponse({"detail": reason}, status_code=403)
+    return await call_next(request)
+
+
+app.include_router(settings_router)
+
+# Optional routers other components add without touching this file: each is mounted if present,
+# so a public clone without that component still starts cleanly.
+for _module, _attr in (
+    ("core.persona_routes", "router"),   # Voice Studio: persona + voice cloning
+    ("core.chat_routes", "router"),      # Text chat channel (no TTS)
+):
+    try:
+        _mod = __import__(_module, fromlist=[_attr])
+        app.include_router(getattr(_mod, _attr))
+    except ImportError:
+        pass
 
 
 class ChatRequest(BaseModel):
@@ -61,13 +96,15 @@ def _sse(payload: dict) -> str:
 
 @app.post("/api/stream_chat")
 async def stream_chat(req: ChatRequest, request: Request):
-    if pipeline is None:
-        raise HTTPException(status_code=503, detail="Pipeline not ready")
     if not SESSION_ID_RE.match(req.session_id):
         raise HTTPException(status_code=422, detail="Invalid session_id")
     text = req.text.strip()
     if not text:
         raise HTTPException(status_code=422, detail="Empty text")
+    pipeline = engine.pipeline
+    if pipeline.brain is None:
+        detail = engine.brain_error[0] if engine.brain_error else "No brain is configured yet"
+        raise HTTPException(status_code=503, detail=detail)
     if _reply_slots.locked():
         raise HTTPException(status_code=429, detail="Busy, try again shortly")
 
@@ -107,6 +144,7 @@ async def stream_chat(req: ChatRequest, request: Request):
 
 
 # Static UI only. Generated audio is streamed inline; nothing is written to a public directory.
+# Kept last: it mounts "/" and would otherwise shadow any router registered after it.
 app.mount("/", StaticFiles(directory="ui", html=True), name="ui")
 
 
@@ -114,4 +152,4 @@ if __name__ == "__main__":
     import uvicorn
 
     # Loopback by default: the mic UI and unauthenticated API must not be exposed to the LAN.
-    uvicorn.run(app, host=get_env("JASMINE_HOST", "127.0.0.1"), port=int(get_env("JASMINE_PORT", "8000")))
+    uvicorn.run(app, host=get_env("KAKI_HOST", "127.0.0.1"), port=int(get_env("KAKI_PORT", "8000")))

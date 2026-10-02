@@ -1,4 +1,4 @@
-# Jasmine 2.0 Dependencies
+# Kaki 2.0 Dependencies
 
 # Core
 torch>=2.2.0

@@ -1,9 +1,9 @@
 #!/bin/bash
 
-# Jasmine 2.0 Dataset Download Script
+# Kaki 2.0 Dataset Download Script
 # Run: bash download_datasets.sh
 
-echo "=== Jasmine 2.0 Dataset Downloads ==="
+echo "=== Kaki 2.0 Dataset Downloads ==="
 
 # Create data directory
 mkdir -p data

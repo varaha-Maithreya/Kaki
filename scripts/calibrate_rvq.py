@@ -104,8 +104,8 @@ def collect_calibration_data(num_frames=50, device="cuda"):
     model.depth_decoder.generate = hooked_depth_generate_with_cb0
     
     # Prepare calibration data
-    reference_audio_path = "persona/jasmine.wav"
-    reference_text_path = "persona/jasmine.txt"
+    reference_audio_path = "persona/kaki.wav"
+    reference_text_path = "persona/kaki.txt"
     
     ref_audio, _ = sf.read(reference_audio_path)
     with open(reference_text_path, "r", encoding="utf-8") as f:

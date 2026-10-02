@@ -34,7 +34,7 @@ def main():
 
     csm = CSMAudioGenerator("sesame/csm-1b", device="cuda")
     csm.apply_fast_depth()
-    csm.set_persona("persona/jasmine.wav", open("persona/jasmine.txt", encoding="utf-8").read().strip())
+    csm.set_persona("persona/kaki.wav", open("persona/kaki.txt", encoding="utf-8").read().strip())
     csm.generate_stream("Warm up.", lambda b: None)
     player = RecordingPlayer(); csm.player = player
     puppeteer = AudioPuppeteer(StubMind, csm)

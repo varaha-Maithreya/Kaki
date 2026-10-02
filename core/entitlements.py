@@ -1,14 +1,14 @@
 """
-Plans and paid features for Jasmine Studio.
+Plans and paid features for Kaki Studio.
 
 Voice cloning is paid, both to fund it and because a card on file is a real deterrent to cloning
 someone's voice without their consent. It is unlocked only by a license token that the billing
 service signs with an Ed25519 private key. This app holds only the public key
-(JASMINE_LICENSE_PUBLIC_KEY), so it can check a license but can never mint one: there is no
+(KAKI_LICENSE_PUBLIC_KEY), so it can check a license but can never mint one: there is no
 shared secret to leak and no HS256 fallback to downgrade to.
 
 A license is a JWT (alg EdDSA) with claims:
-    iss "jasmine-billing"   aud "jasmine-studio"
+    iss "kaki-billing"   aud "kaki-studio"
     sub customer id         plan "creator" | "studio"
     iat, exp (both required; subscriptions expire and are re-issued on renewal)
     name / email (optional, shown in the UI)
@@ -26,8 +26,8 @@ from core import studio_fs
 from core.config import get_env
 from core.studio_fs import StudioError
 
-ISSUER = "jasmine-billing"
-AUDIENCE = "jasmine-studio"
+ISSUER = "kaki-billing"
+AUDIENCE = "kaki-studio"
 MAX_TOKEN_CHARS = 4096
 
 VOICE_CLONE = "voice_clone"
@@ -52,7 +52,7 @@ class PaymentRequired(Exception):
 
 
 def _public_key():
-    raw = (get_env("JASMINE_LICENSE_PUBLIC_KEY") or "").strip()
+    raw = (get_env("KAKI_LICENSE_PUBLIC_KEY") or "").strip()
     if not raw:
         return None
     if "BEGIN" in raw:
@@ -69,7 +69,7 @@ def _license_file() -> str:
 
 
 def _stored_token():
-    env = (get_env("JASMINE_LICENSE") or "").strip()
+    env = (get_env("KAKI_LICENSE") or "").strip()
     if env:
         return env, "env"
     token = studio_fs.read_text(_license_file()).strip()
@@ -83,7 +83,7 @@ def verify(token: str) -> dict:
         raise LicenseError("That doesn't look like a license key.")
     key = _public_key()
     if not key:
-        raise LicenseError("Licensing isn't set up on this server (JASMINE_LICENSE_PUBLIC_KEY is missing).")
+        raise LicenseError("Licensing isn't set up on this server (KAKI_LICENSE_PUBLIC_KEY is missing).")
     try:
         claims = jwt.decode(
             token, key, algorithms=["EdDSA"], audience=AUDIENCE, issuer=ISSUER, leeway=60,
@@ -99,7 +99,7 @@ def verify(token: str) -> dict:
 
 
 def _checkout_url():
-    url = (get_env("JASMINE_CHECKOUT_URL") or "").strip()
+    url = (get_env("KAKI_CHECKOUT_URL") or "").strip()
     return url if url.startswith("https://") else None
 
 

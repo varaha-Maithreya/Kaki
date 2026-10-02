@@ -55,8 +55,8 @@ def benchmark_speculative_rvq(device="cuda"):
     print(f"Estimator loaded (training accuracy: {checkpoint['accuracy']:.4f})", flush=True)
     
     # Prepare test input
-    ref_audio, _ = sf.read("persona/jasmine.wav")
-    with open("persona/jasmine.txt", "r", encoding="utf-8") as f:
+    ref_audio, _ = sf.read("persona/kaki.wav")
+    with open("persona/kaki.txt", "r", encoding="utf-8") as f:
         ref_text = f.read().strip()
     
     test_sentence = "Oh, goody, another tale of a shiny man in metal pants."

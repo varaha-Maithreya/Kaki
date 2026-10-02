@@ -1,8 +1,8 @@
 """
-Storage for Jasmine Studio (personas, uploaded sources, cloned voices, the license).
+Storage for Kaki Studio (personas, uploaded sources, cloned voices, the license).
 
 Everything lives under one root, data/studio/ by default (git-ignored: it holds private user data).
-Set JASMINE_STUDIO_DIR to move it. Paths are only ever built from server-generated ids, and every
+Set KAKI_STUDIO_DIR to move it. Paths are only ever built from server-generated ids, and every
 path is checked to stay inside the root. Writes are atomic (temp file + rename), so a crash
 never leaves a half-written persona behind.
 """
@@ -33,7 +33,7 @@ class Conflict(StudioError):
 
 
 def root() -> str:
-    base = os.path.abspath(get_env("JASMINE_STUDIO_DIR") or _DEFAULT_ROOT)
+    base = os.path.abspath(get_env("KAKI_STUDIO_DIR") or _DEFAULT_ROOT)
     os.makedirs(base, exist_ok=True)
     return base
 

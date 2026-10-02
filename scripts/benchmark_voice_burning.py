@@ -23,8 +23,8 @@ def main():
     device = "cuda" if torch.cuda.is_available() else "cpu"
     generator = CSMAudioGenerator(model_path="sesame/csm-1b", device=device)
     
-    ref_audio = "persona/jasmine.wav"
-    with open("persona/jasmine.txt", "r", encoding="utf-8") as f:
+    ref_audio = "persona/kaki.wav"
+    with open("persona/kaki.txt", "r", encoding="utf-8") as f:
         ref_text = f.read().strip()
         
     test_sentence = "Oh, goody, another tale of a shiny man in metal pants going up against a giant, misunderstood reptile."

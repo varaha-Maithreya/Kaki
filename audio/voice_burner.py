@@ -189,5 +189,5 @@ if __name__ == "__main__":
     from transformers import AutoModelForTextToWaveform
     model = AutoModelForTextToWaveform.from_pretrained("sesame/csm-1b", torch_dtype=torch.float16, device_map="cuda")
     burner = VoiceBurner(model)
-    kv_states = burner.extract_reference_kv("persona/jasmine.wav", "Here is some text for reference.")
+    kv_states = burner.extract_reference_kv("persona/kaki.wav", "Here is some text for reference.")
     burner.burn_voice(kv_states)

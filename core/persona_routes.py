@@ -1,15 +1,16 @@
 """
-HTTP API for Jasmine Studio (ui/studio.html): personas, uploaded sources, voices, plan.
+HTTP API for Kaki Studio (ui/studio.html): personas, uploaded sources, voices, plan.
 
 Mounted by server.py with app.include_router(router). All routes live under /api/studio.
 
-The Studio authors personas; the live engine (core/engine.py) speaks them. Whenever the active
-persona or anything it depends on changes, apply_active() hands the engine the persona's voice
-clip and compiled brief. The engine keeps them across backend switches, applies a voice change
-only between replies, and starts fresh conversations when the brief changes.
+The Studio authors personas; two different systems speak them. The voice (a reference clip) goes
+to the local engine (core/engine.py), which keeps it across backend switches and only applies a
+change between replies. The personality (name, traits, rules, learned material) is owned by the
+CRM agent, not this app — see core/persona_bridge.py for why and for the seam that will carry it
+there once the CRM side exists.
 
 Security: the API is for the local UI only. Every route checks the Host header (DNS rebinding),
-and every write needs the X-Jasmine-Studio header, which a cross-site page can't send without a
+and every write needs the X-Kaki-Studio header, which a cross-site page can't send without a
 CORS preflight that this server never grants. Paid features answer 402.
 """
 
@@ -25,7 +26,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Uplo
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from core import entitlements, personas, sources, voices
+from core import entitlements, persona_bridge, personas, sources, voices
 from core.config import get_env
 from core.entitlements import PaymentRequired
 from core.studio_fs import Conflict, NotFound, StudioError
@@ -44,8 +45,8 @@ def _host_only(host: str) -> str:
 
 
 def _allowed_hosts() -> set:
-    extra = {h.strip().lower() for h in (get_env("JASMINE_ALLOWED_HOSTS") or "").split(",") if h.strip()}
-    bind = (get_env("JASMINE_HOST") or "").strip().lower()
+    extra = {h.strip().lower() for h in (get_env("KAKI_ALLOWED_HOSTS") or "").split(",") if h.strip()}
+    bind = (get_env("KAKI_HOST") or "").strip().lower()
     return _LOCAL_HOSTS | extra | ({bind} if bind and bind not in ("0.0.0.0", "::") else set())
 
 
@@ -54,7 +55,7 @@ def _guard(request: Request):
     if _host_only(host_header) not in _allowed_hosts():
         raise HTTPException(403, "Studio is only available on this machine.")
     if request.method not in ("GET", "HEAD", "OPTIONS"):
-        if request.headers.get("x-jasmine-studio") != "1":
+        if request.headers.get("x-kaki-studio") != "1":
             raise HTTPException(403, "Missing Studio header.")
         origin = request.headers.get("origin")
         if origin and urlsplit(origin).netloc.lower() != host_header.lower():
@@ -80,7 +81,8 @@ def _errors():
 
 # ---------------------------------------------------------------- engine bridge
 
-_applied = {"persona_id": None, "version": None, "voice_id": None, "live": False, "note": None}
+_applied = {"persona_id": None, "version": None, "voice_id": None, "live": False,
+            "personality_synced": True, "note": None}
 _applied_key = None
 _apply_lock = threading.Lock()
 
@@ -98,7 +100,10 @@ def _voice_ready(eng) -> bool:
 
 
 def apply_active(force: bool = False) -> dict:
-    """Push the active persona's voice and brief to the engine (no-op when nothing changed)."""
+    """
+    Push the active persona's voice to the engine, and its personality to the brain (currently a
+    stub — see core/persona_bridge.py). No-op when nothing changed.
+    """
     global _applied_key
     with _apply_lock:
         pid = personas.active_id()
@@ -108,23 +113,29 @@ def apply_active(force: bool = False) -> dict:
             voice = voices.resolve(record["voice_id"])
         except (PaymentRequired, StudioError) as e:
             voice = None
-            note = f"{e} Speaking with Jasmine's voice for now."
+            note = f"{e} Speaking with Kaki's voice for now."
         brief = personas.build_brief(pid)
-        voice_id = voice["id"] if voice else "jasmine"
+        voice_id = voice["id"] if voice else "kaki"
         key = (pid, record["version"], voice_id, hashlib.sha256((brief or "").encode()).hexdigest())
 
         eng = _engine()
         if eng is None:
             _applied.update(persona_id=pid, version=record["version"], voice_id=voice_id, live=False,
-                            note="Saved. It goes live once the voice engine (core/engine.py) is installed.")
+                            personality_synced=brief is None,
+                            note="Saved. Its voice goes live once the voice engine (core/engine.py) is installed.")
             return dict(_applied)
         if key != _applied_key or force:
-            # "jasmine" means the engine's own default seed, exactly as before the Studio existed.
-            path = voice["audio_path"] if voice and voice["id"] != "jasmine" else None
+            # "kaki" means the engine's own default seed, exactly as before the Studio existed.
+            path = voice["audio_path"] if voice and voice["id"] != "kaki" else None
             eng.set_voice(path, voice["transcript"] if path else None, when_idle=True)
-            eng.set_system_prompt(brief)
+            personality = persona_bridge.push_persona(pid if brief else None, record, brief)
+            if not personality["synced"] and personality["note"]:
+                note = f"{note} {personality['note']}" if note else personality["note"]
             _applied_key = key
-        _applied.update(persona_id=pid, version=record["version"], voice_id=voice_id, live=True, note=note)
+        else:
+            personality = {"synced": brief is None}
+        _applied.update(persona_id=pid, version=record["version"], voice_id=voice_id, live=True,
+                        personality_synced=personality["synced"], note=note)
         return dict(_applied)
 
 
@@ -221,7 +232,7 @@ def import_persona(file: UploadFile = File(...)):
         try:
             bundle = json.loads(data.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
-            raise StudioError("That file isn't a Jasmine persona export.")
+            raise StudioError("That file isn't a Kaki persona export.")
         return personas.import_bundle(bundle)
 
 
@@ -300,7 +311,7 @@ def export_persona(pid: str):
     with _errors():
         bundle = personas.export_bundle(pid)
     slug = re.sub(r"[^A-Za-z0-9_-]+", "-", bundle["persona"]["name"]).strip("-")[:40] or "persona"
-    return JSONResponse(bundle, headers={"Content-Disposition": f'attachment; filename="{slug}.jasmine-persona.json"'})
+    return JSONResponse(bundle, headers={"Content-Disposition": f'attachment; filename="{slug}.kaki-persona.json"'})
 
 
 # ---------------------------------------------------------------- sources
@@ -375,7 +386,7 @@ def preview_voice(vid: str, body: PreviewIn):
     if synth is None:
         raise HTTPException(503, "Live previews need the voice engine. Play the sample instead.")
     if getattr(eng, "busy", False):
-        raise HTTPException(409, "Jasmine is mid-reply. Try the preview again in a moment.")
+        raise HTTPException(409, "Kaki is mid-reply. Try the preview again in a moment.")
     if not _preview_lock.acquire(blocking=False):
         raise HTTPException(429, "Another preview is still rendering.")
     try:
@@ -421,10 +432,10 @@ def clone_voice(
 def delete_voice(vid: str):
     with _errors():
         voices.delete_clone(vid)
-        # Personas that spoke with it fall back to Jasmine's voice rather than pointing at nothing.
+        # Personas that spoke with it fall back to Kaki's voice rather than pointing at nothing.
         for p in personas.list_personas():
             if p["voice_id"] == vid:
-                personas.update(p["id"], {"voice_id": personas.FACTORY_JASMINE["voice_id"]})
+                personas.update(p["id"], {"voice_id": personas.FACTORY_KAKI["voice_id"]})
     _refresh()
     return {"ok": True}
 

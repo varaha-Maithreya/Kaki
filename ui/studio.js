@@ -1,4 +1,4 @@
-// Jasmine Studio: create, edit and voice personas. Vanilla JS, hash-routed, no build step —
+// Kaki Studio: create, edit and voice personas. Vanilla JS, hash-routed, no build step —
 // this is a small enough surface that a framework would cost more than it saves.
 'use strict';
 
@@ -44,7 +44,7 @@ const svg = (name, extra = '') => `<svg viewBox="0 0 24 24" fill="none" stroke="
 // ============================================================================ api
 const API = '/api/studio';
 async function api(path, { method = 'GET', json, form, isBlob } = {}) {
-    const headers = { 'X-Jasmine-Studio': '1' };
+    const headers = { 'X-Kaki-Studio': '1' };
     let body;
     if (json !== undefined) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(json); }
     else if (form) { body = form; }
@@ -239,6 +239,8 @@ async function renderPersonaList() {
                     <span class="chip">${svg('voices')} ${voiceLabel(active.voice_id)}</span>
                     ${active.sources ? `<span class="chip">${svg('book')} ${active.sources} learned source${active.sources === 1 ? '' : 's'}</span>` : ''}
                     ${active.builtin ? `<span class="chip accent">Built in</span>` : ''}
+                    ${!active.builtin && S.app.applied && !S.app.applied.personality_synced ?
+                      `<span class="chip warn">${svg('warn')} Voice only — personality not yet live</span>` : ''}
                 </div>
             </div>
             <div class="side">
@@ -289,7 +291,7 @@ async function renderPersonaList() {
 function voiceLabel(vid) {
     const all = [...S.voices.stock, ...S.voices.cloned];
     const v = all.find(v => v.id === vid);
-    return v ? v.name : 'Jasmine';
+    return v ? v.name : 'Kaki';
 }
 
 function openPersonaMenu(anchor, id) {
@@ -305,11 +307,18 @@ function openPersonaMenu(anchor, id) {
     openMenu(anchor, items);
 }
 async function activatePersona(id) {
-    try { await post(`/personas/${id}/activate`); await refreshApp(); okToast('This persona is now speaking.'); route(); }
-    catch (e) { errToast(e); }
+    try {
+        const r = await post(`/personas/${id}/activate`);
+        await refreshApp();
+        // Voice takes effect immediately. Personality is owned by the CRM brain, which doesn't yet
+        // have a way to receive it — say so plainly rather than implying the switch is complete.
+        toast(r.applied.personality_synced ? 'ok' : 'info',
+              r.applied.personality_synced ? 'This persona is now speaking.' : (r.applied.note || 'Voice switched.'));
+        route();
+    } catch (e) { errToast(e); }
 }
 async function resetPersona(id) {
-    if (!await confirmDialog('Reset Jasmine?', 'This clears every edit and learned source, back to how she shipped.', 'Reset', true)) return;
+    if (!await confirmDialog('Reset Kaki?', 'This clears every edit and learned source, back to how she shipped.', 'Reset', true)) return;
     try { await post(`/personas/${id}/reset`); okToast('Reset to factory settings.'); route(); } catch (e) { errToast(e); }
 }
 async function deletePersona(id) {
@@ -380,6 +389,8 @@ function paintEditor() {
                 <button class="icon-btn" id="ed-menu">${svg('more')}</button>
             </div>
         </div>
+        ${r.active && !r.builtin && S.app.applied && !S.app.applied.personality_synced ?
+          `<div class="note" style="margin-bottom:24px">${svg('warn')} Its voice is live. Personality isn't wired to the brain yet — see the History tab for what would be sent.</div>` : ''}
 
         <div class="tabs" role="tablist">
             ${TABS.map(([id, label, icon]) => `<button role="tab" class="${ED.tab === id ? 'on' : ''}" data-tab="${id}">${svg(icon)}<span>${label}</span>${id === 'knowledge' && r.sources.length ? `<span class="count">${r.sources.length}</span>` : ''}</button>`).join('')}
@@ -458,7 +469,7 @@ const paneIdentity = {
             <div class="field"><span>Always</span><textarea class="textarea" id="id-do" maxlength="4000" rows="4" placeholder="Rules it always follows">${esc((edValue('rules') || r.rules).do)}</textarea></div>
             <div class="field"><span>Never</span><textarea class="textarea" id="id-dont" maxlength="4000" rows="4" placeholder="Things it avoids">${esc((edValue('rules') || r.rules).dont)}</textarea></div>
         </div>
-        ${r.builtin ? `<div class="note info">${svg('info')} Jasmine's constitution and speaking rules from the CRM brain always apply underneath whatever you write here.</div>` : ''}`;
+        ${r.builtin ? `<div class="note info">${svg('info')} Kaki's constitution and speaking rules from the CRM brain always apply underneath whatever you write here.</div>` : ''}`;
     },
     wire: () => {
         $$('.hue', $('#tab-pane')).forEach(b => b.onclick = () => { markDirty('hue', +b.dataset.hue); $('[data-hue-preview]').style.setProperty('--h', b.dataset.hue); $$('.hue').forEach(x => x.classList.toggle('on', x === b)); });
@@ -521,7 +532,7 @@ const paneKnowledge = {
         <div class="drop" id="kn-drop" tabindex="0" role="button" aria-label="Upload files">
             <div class="glyph">${svg('upload')}</div>
             <b>Drop chats, workflows or notes here</b>
-            <span class="muted" style="font-size:13px">or click to browse — Jasmine learns how they talk and what they know</span>
+            <span class="muted" style="font-size:13px">or click to browse — Kaki learns how they talk and what they know</span>
             <div class="formats"><span class="chip">.md</span><span class="chip">.txt</span><span class="chip">.pdf</span><span class="chip">.json</span></div>
             <input type="file" id="kn-file" multiple hidden accept=".md,.markdown,.txt,.pdf,.json">
         </div>
@@ -656,7 +667,7 @@ async function previewVoice(voiceId, text, btn) {
     finally { btn.disabled = false; btn.innerHTML = original; }
 }
 async function deleteVoice(id) {
-    if (!await confirmDialog('Delete this cloned voice?', 'Any persona using it will switch back to Jasmine\'s voice.')) return;
+    if (!await confirmDialog('Delete this cloned voice?', 'Any persona using it will switch back to Kaki\'s voice.')) return;
     try { await del(`/voices/${id}`); await refreshVoices(); if (parseHash().view === 'personas') { ED.record = await get(`/personas/${ED.record.id}`); paintEditor(); } else route(); okToast('Voice deleted.'); }
     catch (e) { errToast(e); }
 }
@@ -680,7 +691,7 @@ const paneHistory = {
         const brief = await get(`/personas/${ED.record.id}/brief`);
         $('#hist-list').insertAdjacentHTML('afterend', `
             <div class="section-head" style="margin-top:36px"><div><h2 style="font-size:20px">What the voice actually receives</h2></div></div>
-            ${brief.native ? `<div class="note info">${svg('info')} This is factory Jasmine — the brain uses its own native persona, nothing is injected.</div>` :
+            ${brief.native ? `<div class="note info">${svg('info')} This is factory Kaki — the brain uses its own native persona, nothing is injected.</div>` :
               `<div class="meterbar" style="margin-bottom:10px" title="${brief.chars}/${brief.limit} characters"><i style="--p:${Math.min(100, brief.chars / brief.limit * 100)}%"></i></div>
                <pre class="brief">${esc(brief.brief)}</pre>`}`);
     },
@@ -980,7 +991,7 @@ function paintPlan() {
             <div class="panel" style="padding:24px">
                 ${p.licensed ? `<div class="note" style="border-color:rgba(116,224,176,.3);background:rgba(116,224,176,.06);color:#c8f3de">${svg('check')} Licensed to ${esc(p.licensed_to || 'you')} on the ${esc(p.label)} plan.</div>`
                              : p.error ? `<div class="note">${svg('warn')} ${esc(p.error)}</div>` : ''}
-                ${!p.configured ? `<div class="note info" style="margin-top:${p.licensed || p.error ? '12px' : '0'}">${svg('info')} Licensing isn't configured on this server yet (JASMINE_LICENSE_PUBLIC_KEY).</div>` : ''}
+                ${!p.configured ? `<div class="note info" style="margin-top:${p.licensed || p.error ? '12px' : '0'}">${svg('info')} Licensing isn't configured on this server yet (KAKI_LICENSE_PUBLIC_KEY).</div>` : ''}
                 <div class="license" style="margin-top:16px">
                     <textarea class="textarea" id="lic-input" placeholder="Paste your license key…"></textarea>
                     <div style="display:flex;flex-direction:column;gap:8px">

@@ -24,8 +24,8 @@ def benchmark():
     start = time.time()
     audio_baseline = csm.generate(
         text=test_text,
-        reference_audio_path="persona/jasmine.wav",
-        reference_text="Well... I guess I'm Jasmine now."
+        reference_audio_path="persona/kaki.wav",
+        reference_text="Well... I guess I'm Kaki now."
     )
     end = time.time()
     
@@ -41,8 +41,8 @@ def benchmark():
     
     # 1. Calibrate
     csm.calibrate_jacobi(
-        reference_audio_path="persona/jasmine.wav", 
-        reference_text="Well... I guess I'm Jasmine now.",
+        reference_audio_path="persona/kaki.wav", 
+        reference_text="Well... I guess I'm Kaki now.",
         num_frames=800
     )
     
@@ -53,8 +53,8 @@ def benchmark():
     start = time.time()
     audio_decoupled = csm.generate(
         text=test_text,
-        reference_audio_path="persona/jasmine.wav",
-        reference_text="Well... I guess I'm Jasmine now."
+        reference_audio_path="persona/kaki.wav",
+        reference_text="Well... I guess I'm Kaki now."
     )
     end = time.time()
     

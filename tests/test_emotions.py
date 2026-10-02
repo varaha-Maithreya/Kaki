@@ -3,24 +3,24 @@ import sys
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import numpy as np
 import soundfile as sf
-from model import Jasmine2Pipeline
+from model import Kaki2Pipeline
 
 def main():
     api_key = os.environ["GEMINI_API_KEY"]
-    print("Initializing Jasmine Pipeline for Emotion Testing...")
-    pipeline = Jasmine2Pipeline(gemini_api_key=api_key)
+    print("Initializing Kaki Pipeline for Emotion Testing...")
+    pipeline = Kaki2Pipeline(gemini_api_key=api_key)
     
-    sys_prompt = "You are Jasmine, a highly expressive, natural-sounding, and slightly sarcastic AI assistant. Keep responses brief and conversational. Speak directly like a human with strong emotions. Use expressive punctuation like '...', '!', '?', and em-dashes to convey prosody and pauses. DO NOT use asterisks for physical actions (e.g. no *sighs*)."
+    sys_prompt = "You are Kaki, a highly expressive, natural-sounding, and slightly sarcastic AI assistant. Keep responses brief and conversational. Speak directly like a human with strong emotions. Use expressive punctuation like '...', '!', '?', and em-dashes to convey prosody and pauses. DO NOT use asterisks for physical actions (e.g. no *sighs*)."
     history = [{"role": "system", "content": sys_prompt}]
     
-    reference_audio = "persona/jasmine.wav" if os.path.exists("persona/jasmine.wav") else None
+    reference_audio = "persona/kaki.wav" if os.path.exists("persona/kaki.wav") else None
     reference_text = None
-    if reference_audio and os.path.exists("persona/jasmine.txt"):
-        with open("persona/jasmine.txt", "r", encoding="utf-8") as f:
+    if reference_audio and os.path.exists("persona/kaki.txt"):
+        with open("persona/kaki.txt", "r", encoding="utf-8") as f:
             reference_text = f.read().strip()
     
     test_queries = [
-        "Hey Jasmine, I just accidentally deleted the entire production database.",
+        "Hey Kaki, I just accidentally deleted the entire production database.",
         "I finally got that promotion I've been working for!",
         "Can you believe they are serving broccoli pizza in the cafeteria?"
     ]
@@ -34,7 +34,7 @@ def main():
         full_response = ""
         full_audio_list = []
         
-        print("Jasmine Streaming Response:")
+        print("Kaki Streaming Response:")
         for chunk in pipeline.llm.chat_stream(messages):
             print(chunk, end=" ", flush=True)
             full_response += chunk + " "

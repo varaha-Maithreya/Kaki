@@ -1,4 +1,4 @@
-// Audio helpers for Jasmine Studio: decode anything the browser can play into 24 kHz mono WAV,
+// Audio helpers for Kaki Studio: decode anything the browser can play into 24 kHz mono WAV,
 // record from the mic with a live level, draw waveforms, and play one clip at a time.
 // Converting in the browser means the server only ever has to parse plain WAV.
 'use strict';
@@ -93,7 +93,7 @@ const StudioAudio = (() => {
             this.stop();
             ctx();
             const blob = source instanceof Blob ? source : await (async () => {
-                const r = await fetch(source, { headers: { 'X-Jasmine-Studio': '1' } });
+                const r = await fetch(source, { headers: { 'X-Kaki-Studio': '1' } });
                 if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'Could not load audio');
                 return r.blob();
             })();

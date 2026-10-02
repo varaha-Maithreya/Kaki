@@ -8,10 +8,10 @@ if sys.stdout.encoding != 'utf-8':
     sys.stdout.reconfigure(encoding='utf-8')
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from audio.model import Jasmine2Pipeline
+from audio.model import Kaki2Pipeline
 
 def main():
-    print("=== Jasmine 2.0 Async Chat Streaming Test ===\n")
+    print("=== Kaki 2.0 Async Chat Streaming Test ===\n")
     
     device = "cuda" if torch.cuda.is_available() else "cpu"
     
@@ -25,17 +25,17 @@ def main():
             print("WARNING: No GEMINI_API_KEY found in env or config.json. Async chat might fail if it routes to Gemini.")
             pass
 
-    pipeline = Jasmine2Pipeline(
+    pipeline = Kaki2Pipeline(
         csm_model="sesame/csm-1b",
         llm_model="Qwen/Qwen2.5-1.5B-Instruct",
         device=device,
         gemini_api_key=gemini_api_key
     )
 
-    reference_audio = "persona/jasmine.wav" if os.path.exists("persona/jasmine.wav") else None
+    reference_audio = "persona/kaki.wav" if os.path.exists("persona/kaki.wav") else None
     reference_text = None
-    if reference_audio and os.path.exists("persona/jasmine.txt"):
-        with open("persona/jasmine.txt", "r", encoding="utf-8") as f:
+    if reference_audio and os.path.exists("persona/kaki.txt"):
+        with open("persona/kaki.txt", "r", encoding="utf-8") as f:
             reference_text = f.read().strip()
             
     # Force a long generation from the LLM

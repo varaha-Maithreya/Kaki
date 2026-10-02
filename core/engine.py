@@ -93,7 +93,7 @@ class Engine:
         brain, err = None, None
         try:
             if not pid:
-                raise LLMError("Choose a brain for Jasmine.", "Open Settings > Brain and pick a provider.")
+                raise LLMError("Choose a brain for Kaki.", "Open Settings > Brain and pick a provider.")
             brain = build_brain(self.settings, self._system_prompt)
         except LLMError as e:
             err = (str(e), e.hint)
@@ -256,7 +256,7 @@ class Engine:
         return b"".join(chunks), SAMPLE_RATE
 
     def set_system_prompt(self, text: Optional[str]):
-        """Persona prompt for the brain (None restores the built-in Jasmine). Changing it starts fresh conversations."""
+        """Persona prompt for the brain (None restores the built-in Kaki). Changing it starts fresh conversations."""
         with self._lock:
             self._system_prompt = text or None
             brain = self.brain

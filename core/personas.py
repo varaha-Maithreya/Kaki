@@ -1,5 +1,5 @@
 """
-Persona store for Jasmine Studio.
+Persona store for Kaki Studio.
 
 A persona is who the avatar is (identity, personality sliders, do/don't rules, what it learned
 from uploaded files) plus which voice it speaks with. The Studio authors personas; the brain
@@ -13,7 +13,7 @@ Layout under the Studio root:
     personas/<id>/sources/<sid>.txt     uploaded file: extracted text
     state.json                          {"active": <id>}
 
-The built-in "jasmine" persona always exists. While it matches its factory settings it has no
+The built-in "kaki" persona always exists. While it matches its factory settings it has no
 brief at all, so the brain runs with its own native persona exactly as before the Studio existed.
 """
 
@@ -27,8 +27,8 @@ import time
 from core import sources, studio_fs
 from core.studio_fs import Conflict, NotFound, StudioError
 
-BUILTIN_ID = "jasmine"
-PERSONA_ID = re.compile(r"^(?:jasmine|p_[0-9a-f]{12})$")
+BUILTIN_ID = "kaki"
+PERSONA_ID = re.compile(r"^(?:kaki|p_[0-9a-f]{12})$")
 SOURCE_ID = re.compile(r"^s_[0-9a-f]{12}$")
 VOICE_ID = re.compile(r"^(?:[a-z0-9][a-z0-9-]{1,39}|v_[0-9a-f]{12})$")
 
@@ -36,7 +36,7 @@ MAX_HISTORY = 30
 MAX_SOURCES = 30
 MAX_SOURCE_CHARS_TOTAL = 2_000_000
 MAX_BRIEF_CHARS = 24_000
-BUNDLE_FORMAT = "jasmine-persona"
+BUNDLE_FORMAT = "kaki-persona"
 
 # (key, low end, high end) as shown on the sliders and written into the brief.
 TRAITS = [
@@ -49,18 +49,18 @@ TRAITS = [
 ]
 TRAIT_KEYS = [t[0] for t in TRAITS]
 
-FACTORY_JASMINE = {
-    "name": "Jasmine",
+FACTORY_KAKI = {
+    "name": "Kaki",
     "tagline": "Expressive, loyal, and a little sarcastic.",
     "description": "",
     "greeting": "",
     "language": "English",
     "traits": {"warmth": 70, "wit": 60, "energy": 70, "formality": 25, "concision": 50, "curiosity": 70},
     "rules": {"do": "", "dont": ""},
-    "voice_id": "jasmine",
+    "voice_id": "kaki",
     "hue": 268,
 }
-EDITABLE = tuple(FACTORY_JASMINE)
+EDITABLE = tuple(FACTORY_KAKI)
 
 LIMITS = {"name": 60, "tagline": 140, "description": 8000, "greeting": 300, "language": 40}
 RULE_LIMIT = 4000
@@ -86,7 +86,7 @@ def _now() -> int:
 
 def clean(data: dict, base: dict = None) -> dict:
     """Merge user-supplied fields over `base`, clamping lengths and ranges. Unknown keys are ignored."""
-    out = copy.deepcopy(base or FACTORY_JASMINE)
+    out = copy.deepcopy(base or FACTORY_KAKI)
     data = data or {}
     for key, limit in LIMITS.items():
         if key in data and data[key] is not None:
@@ -119,7 +119,7 @@ def _seed_builtin():
     if not os.path.exists(target):
         now = _now()
         record = {"id": BUILTIN_ID, "builtin": True, "draft": False, "version": 1,
-                  "created_at": now, "updated_at": now, **copy.deepcopy(FACTORY_JASMINE)}
+                  "created_at": now, "updated_at": now, **copy.deepcopy(FACTORY_KAKI)}
         studio_fs.write_json(target, record)
         studio_fs.write_json(_dir(BUILTIN_ID, "history", "v1.json"), record)
 
@@ -158,7 +158,7 @@ def active_id() -> str:
 
 def is_factory(record: dict, source_count: int) -> bool:
     return (record["id"] == BUILTIN_ID and source_count == 0
-            and all(record.get(k) == FACTORY_JASMINE[k] for k in EDITABLE))
+            and all(record.get(k) == FACTORY_KAKI[k] for k in EDITABLE))
 
 
 def _summary(record: dict, metas: list, active: str) -> dict:
@@ -205,7 +205,7 @@ def _snapshot(record: dict):
 
 
 def create(data: dict, draft: bool = False) -> dict:
-    fields = clean(data, {**FACTORY_JASMINE, "name": "", "tagline": "", "hue": secrets.randbelow(360)})
+    fields = clean(data, {**FACTORY_KAKI, "name": "", "tagline": "", "hue": secrets.randbelow(360)})
     now = _now()
     record = {"id": "p_" + secrets.token_hex(6), "builtin": False, "draft": bool(draft), "version": 1,
               "created_at": now, "updated_at": now, **fields}
@@ -232,7 +232,7 @@ def update(pid: str, data: dict, base_version: int = None) -> dict:
 
 def delete(pid: str):
     if pid == BUILTIN_ID:
-        raise StudioError("Jasmine is built in. You can reset her, but not delete her.")
+        raise StudioError("Kaki is built in. You can reset her, but not delete her.")
     with studio_fs.lock:
         _load(pid)
         if active_id() == pid:
@@ -284,11 +284,11 @@ def restore(pid: str, version: int) -> dict:
 
 
 def reset(pid: str) -> dict:
-    """Built-in Jasmine goes back to factory settings (sources too); others to their first version."""
+    """Built-in Kaki goes back to factory settings (sources too); others to their first version."""
     if pid == BUILTIN_ID:
         with studio_fs.lock:
             shutil.rmtree(_dir(pid, "sources"), ignore_errors=True)
-        return update(pid, copy.deepcopy(FACTORY_JASMINE))
+        return update(pid, copy.deepcopy(FACTORY_KAKI))
     return restore(pid, 1)
 
 
@@ -365,7 +365,7 @@ def _excerpt(text: str, budget: int) -> str:
 
 def build_brief(pid: str):
     """
-    The text the brain receives when this persona is active, or None for factory Jasmine (the
+    The text the brain receives when this persona is active, or None for factory Kaki (the
     brain keeps its own native persona). Core identity first; uploaded material shares what is
     left of MAX_BRIEF_CHARS, so the persona never gets cut off by its own reference files.
     """
@@ -441,7 +441,7 @@ def export_bundle(pid: str) -> dict:
         "format": BUNDLE_FORMAT, "format_version": 1, "exported_at": _now(),
         # Cloned voices stay on the account that recorded consent for them; bundles carry stock voices only.
         "persona": {k: record[k] for k in EDITABLE} | (
-            {"voice_id": FACTORY_JASMINE["voice_id"]} if record["voice_id"].startswith("v_") else {}),
+            {"voice_id": FACTORY_KAKI["voice_id"]} if record["voice_id"].startswith("v_") else {}),
         "sources": [{"filename": m["filename"], "format": m["format"], "kind": m["kind"],
                      "speaker": m.get("speaker"), "truncated": m["truncated"],
                      "text": studio_fs.read_text(_dir(pid, "sources", m["id"] + ".txt"))}
@@ -451,14 +451,14 @@ def export_bundle(pid: str) -> dict:
 
 def import_bundle(bundle: dict) -> dict:
     if not isinstance(bundle, dict) or bundle.get("format") != BUNDLE_FORMAT:
-        raise StudioError("That file isn't a Jasmine persona export.")
+        raise StudioError("That file isn't a Kaki persona export.")
     fields = bundle.get("persona") or {}
     if not isinstance(fields, dict):
         raise StudioError("That persona export is damaged.")
     names = {p["name"] for p in list_personas()}
     fields = dict(fields)
     if str(fields.get("voice_id", "")).startswith("v_"):
-        fields["voice_id"] = FACTORY_JASMINE["voice_id"]
+        fields["voice_id"] = FACTORY_KAKI["voice_id"]
     if str(fields.get("name", "")).strip() in names:
         fields["name"] = str(fields["name"]).strip()[:48] + " (imported)"
     record = create(fields)

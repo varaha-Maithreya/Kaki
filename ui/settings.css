@@ -1,4 +1,4 @@
-/* Jasmine: settings drawer, setup wizard, animated guides and status chips.
+/* Kaki: settings drawer, setup wizard, animated guides and status chips.
    Everything is namespaced `jz-` so it can sit on top of any page. */
 
 :root {
@@ -423,7 +423,7 @@ select.jz-input option { background: #14121f; }
 .jz-cursor::after { content: ''; position: absolute; left: -9px; top: -9px; width: 22px; height: 22px; border-radius: 50%; border: 2px solid rgba(138, 92, 255, 0.9); opacity: 0; transform: scale(0.4); }
 .jz-cursor.is-click::after { animation: jz-ripple .5s var(--jz-ease); }
 
-/* jasmine app mock */
+/* kaki app mock */
 .jz-app { background: #0f0e18; color: var(--jz-text); border: 1px solid var(--jz-line-hi); }
 .jz-mock-head { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--jz-line); font-size: 12px; }
 .jz-mock-logo { display: flex; align-items: center; gap: 6px; font-weight: 700; }

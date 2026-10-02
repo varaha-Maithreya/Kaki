@@ -1,17 +1,18 @@
 """
-Jasmine GPU worker: runs the CSM-1B voice model on any NVIDIA GPU and streams speech over HTTP.
+Kaki GPU worker: runs the CSM-1B voice model on any NVIDIA GPU and streams speech over HTTP.
 
 Put it wherever the GPU is (a cloud GPU on RunPod / Vast.ai / Lambda, a gaming PC, a home server),
-then paste the address and token it prints into Jasmine > Settings > Voice > Cloud GPU. The app itself
+then paste the address and token it prints into Kaki > Settings > Voice > Cloud GPU. The app itself
 can then run on any laptop, even one without a GPU.
 
     python gpu_worker.py                  # 0.0.0.0:8001, prints the address + token to paste
     bash scripts/start_worker.sh          # same, but installs everything first (fresh cloud box)
 
 Environment:
-    JASMINE_WORKER_TOKEN   shared secret; generated and saved to .worker_token when unset
-    JASMINE_WORKER_HOST    default 0.0.0.0     JASMINE_WORKER_PORT  default 8001
-    JASMINE_DEVICE         default cuda        HF_TOKEN             to download sesame/csm-1b
+    KAKI_WORKER_TOKEN   shared secret; generated and saved to .worker_token when unset
+    KAKI_WORKER_HOST    default 0.0.0.0     KAKI_WORKER_PORT  default 8001
+    KAKI_DEVICE         cuda / mps / cpu (auto-detected: NVIDIA GPU > Apple Silicon > CPU)
+    HF_TOKEN               to download sesame/csm-1b
 
 API (every /v1 route needs `Authorization: Bearer <token>`):
     GET  /v1/info          readiness, GPU name, VRAM
@@ -52,7 +53,7 @@ _slots = asyncio.Semaphore(4)       # a couple of sentences may queue behind the
 
 
 def _load_or_create_token() -> str:
-    token = get_env("JASMINE_WORKER_TOKEN", "").strip()
+    token = get_env("KAKI_WORKER_TOKEN", "").strip()
     if token:
         return token
     if os.path.isfile(_TOKEN_FILE):
@@ -74,15 +75,17 @@ TOKEN = _load_or_create_token()
 
 
 def _load_model():
-    from audio.tts_backends import LocalTTS, TTSError
+    from audio.tts_backends import LocalTTS, TTSError, default_device
 
     def progress(msg):
         state["detail"] = msg
         print(f"[worker] {msg}")
 
     state["status"] = "loading"
+    device = get_env("KAKI_DEVICE") or default_device()
+    print(f"[worker] Using device: {device}")
     try:
-        tts = LocalTTS(device=get_env("JASMINE_DEVICE", "cuda"), progress=progress)
+        tts = LocalTTS(device=device, progress=progress)
     except TTSError as e:
         state.update(status="error", detail=str(e), hint=e.hint)
         print(f"[worker] ERROR: {e}\n         {e.hint}")
@@ -92,7 +95,7 @@ def _load_model():
         print(f"[worker] ERROR loading model: {e!r}")
         return
     state.update(status="ready", detail="", hint="", tts=tts)
-    print("[worker] Voice model ready. Waiting for Jasmine to connect...")
+    print("[worker] Voice model ready. Waiting for Kaki to connect...")
 
 
 @asynccontextmanager
@@ -121,14 +124,14 @@ def _ready_tts():
 
 @app.get("/", response_class=PlainTextResponse)
 def root():
-    return (f"Jasmine GPU worker is running ({state['status']}).\n"
+    return (f"Kaki GPU worker is running ({state['status']}).\n"
             "Paste this page's address and the token from the worker console into\n"
-            "Jasmine > Settings > Voice > Cloud GPU.\n")
+            "Kaki > Settings > Voice > Cloud GPU.\n")
 
 
 @app.get("/v1/info", dependencies=[Depends(require_token)])
 def info():
-    out = {"worker": "jasmine-gpu-worker", "version": VERSION, "status": state["status"],
+    out = {"worker": "kaki-gpu-worker", "version": VERSION, "status": state["status"],
            "ready": state["status"] == "ready", "detail": state["detail"], "hint": state["hint"]}
     tts = state["tts"]
     if tts is not None:
@@ -185,7 +188,7 @@ def _save_clip(audio_b64: str, dest: str = None) -> tuple:
         raise HTTPException(status_code=413, detail="Voice clip must be between 1 byte and 16 MB")
 
     import soundfile as sf
-    fd, path = tempfile.mkstemp(suffix=".wav", prefix="jasmine_voice_")
+    fd, path = tempfile.mkstemp(suffix=".wav", prefix="kaki_voice_")
     with os.fdopen(fd, "wb") as f:
         f.write(data)
     try:
@@ -279,11 +282,11 @@ def _public_urls(port: int):
 if __name__ == "__main__":
     import uvicorn
 
-    host = get_env("JASMINE_WORKER_HOST", "0.0.0.0")
-    port = int(get_env("JASMINE_WORKER_PORT", "8001"))
+    host = get_env("KAKI_WORKER_HOST", "0.0.0.0")
+    port = int(get_env("KAKI_WORKER_PORT", "8001"))
     bar = "=" * 68
-    print(f"\n{bar}\n  Jasmine GPU worker\n{bar}")
-    print("  Paste ONE of these addresses into Jasmine > Settings > Voice > Cloud GPU:")
+    print(f"\n{bar}\n  Kaki GPU worker\n{bar}")
+    print("  Paste ONE of these addresses into Kaki > Settings > Voice > Cloud GPU:")
     for label, url in _public_urls(port):
         print(f"    {label:<18} {url}")
     print(f"\n  Worker token:  {TOKEN}\n")

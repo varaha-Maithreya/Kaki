@@ -18,7 +18,7 @@ class AppraisalEngine:
         }
         """
         
-        # We need to construct a message list for the llm.chat interface if it's Jasmine2Pipeline's llm
+        # We need to construct a message list for the llm.chat interface if it's Kaki2Pipeline's llm
         messages = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_text}
