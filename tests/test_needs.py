@@ -357,3 +357,15 @@ def test_detect_feedback_and_corrections_win_over_thanks():
 ])
 def test_pure_feedback_detection(text, pure):
     assert is_pure_feedback(text) is pure
+
+
+def test_overspending_keeps_costing_drive_past_the_budget():
+    d, clock, meter = make(budget=Budget(tokens_per_day=10_000))
+    meter.record(tokens_in=10_000)                    # roughly at the daily pace
+    at = d.drive()
+    before = d.drive()
+    meter.record(tokens_in=20_000)                    # well over
+    r = d.usage_changed(before)
+    assert d.drive() > at and r < 0                   # still punished: tokens past the budget are not free
+    meter.record(tokens_in=10 ** 9)
+    assert d.compute_level() == -3.0                  # bounded, so a single burst can't dominate everything

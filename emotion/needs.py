@@ -235,8 +235,10 @@ class HomeostaticDrives:
         return self.meter.pressure(b, (params or self.params)["compute.leak"], now) if b.active else 0.0
 
     def compute_level(self, now: Optional[float] = None, params: Optional[Dict[str, float]] = None) -> float:
-        """Headroom under the budget: 1 = nothing spent recently, 0 = at or over the daily pace."""
-        return max(0.0, 1.0 - self.pressure(now, params))
+        """Headroom under the budget: 1 = nothing spent recently, 0 = exactly at the daily pace. It keeps
+        falling below 0 when over budget (down to -3), so overspending always costs more drive: a floor
+        at 0 would make every token past the budget free."""
+        return max(-3.0, 1.0 - self.pressure(now, params))
 
     def levels(self, now: Optional[float] = None, params: Optional[Dict[str, float]] = None) -> Dict[str, float]:
         out = dict(self.level)
