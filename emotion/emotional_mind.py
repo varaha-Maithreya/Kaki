@@ -1,5 +1,30 @@
 import time
 
+def emotional_forces(emotions: dict):
+    """-> (positive, negative) push of an appraisal, as the body feels it."""
+    e = emotions or {}
+    positive = e.get("joy", 0) + e.get("affection", 0)
+    negative = e.get("sadness", 0) + (e.get("fear", 0) * 0.5) + (e.get("anger", 0) * 0.8)
+    return positive, negative
+
+
+def prediction_error_triggers(emotions: dict) -> list:
+    """
+    The prediction-error spikes an appraisal sends to the body: emotional conflict (positive and
+    negative forces both above 0.4) and appraised surprise above 0.3. EmotionalMind fires exactly
+    these; other code (the plastic memory) uses it to know what already fired this turn.
+    """
+    positive, negative = emotional_forces(emotions)
+    spikes = []
+    conflict_level = min(positive, negative)
+    if conflict_level > 0.4:
+        spikes.append(conflict_level)            # Confusion/Tension spikes arousal
+    surprise = (emotions or {}).get("surprise", 0)
+    if surprise > 0.3:
+        spikes.append(surprise)
+    return spikes
+
+
 class Personality:
     def __init__(self, extraversion=0.5, neuroticism=0.5):
         # 0.0 (Low) to 1.0 (High). 0.5 is the neutral baseline.
@@ -94,8 +119,7 @@ class EmotionalMind:
 
     def _map_emotions_to_physiology(self, triggered_emotions: dict):
         """Translates complex psychological states into raw bodily impact."""
-        positive_force = triggered_emotions.get("joy", 0) + triggered_emotions.get("affection", 0)
-        negative_force = triggered_emotions.get("sadness", 0) + (triggered_emotions.get("fear", 0) * 0.5) + (triggered_emotions.get("anger", 0) * 0.8)
+        positive_force, negative_force = emotional_forces(triggered_emotions)
         
         net_valence_shift = positive_force - negative_force
         
@@ -104,12 +128,9 @@ class EmotionalMind:
         elif net_valence_shift < 0:
             self.body.trigger_punishment(abs(net_valence_shift))
             
-        conflict_level = min(positive_force, negative_force) 
-        if conflict_level > 0.4:
-            self.body.trigger_prediction_error(conflict_level) # Confusion/Tension spikes arousal
-        
-        if triggered_emotions.get("surprise", 0) > 0.3:
-            self.body.trigger_prediction_error(triggered_emotions["surprise"])
+        # Emotional conflict and appraised surprise each spike arousal (prediction error).
+        for severity in prediction_error_triggers(triggered_emotions):
+            self.body.trigger_prediction_error(severity)
 
 class EmotionPromptFormatter:
     def __init__(self, emotional_mind):

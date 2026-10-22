@@ -72,11 +72,18 @@ class SimulatedBody:
             self.last_update = now
             self._needs_save = True
 
-    def trigger_prediction_error(self, severity: float):
-        """Surprise spikes arousal."""
+    def trigger_prediction_error(self, severity: float, source: str = "appraisal"):
+        """Surprise spikes arousal. Each spike is noted (with who fired it) so memory can treat a
+        recent prediction error as a reason to remember."""
         self._decay()
         self.arousal = min(1.0, self.arousal + (severity * 0.5))
         self._needs_save = True
+        self.prediction_errors = (getattr(self, "prediction_errors", []) + [(time.time(), float(severity), source)])[-20:]
+
+    def recent_prediction_error(self, since: float, exclude_source: str = None) -> float:
+        """The largest prediction-error spike since `since` (epoch seconds), 0.0 if none."""
+        spikes = [s for t, s, src in getattr(self, "prediction_errors", []) if t >= since and src != exclude_source]
+        return max(spikes, default=0.0)
 
     def trigger_reward(self, amount: float):
         """Positive outcome. Impact is amplified if the agent is highly aroused."""
