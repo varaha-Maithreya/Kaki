@@ -254,6 +254,145 @@ Evicted for capacity                                 601 (598-603)             6
 Forgotten by decay                                         0 (0-0)                   0 (0-0)                   0 (0-0)"""
 
 
+# ---------------------------------------------------------------------------------------------
+# Scenario 2: flat-toned appointments said once amid chit-chat (importance without emotion)
+# ---------------------------------------------------------------------------------------------
+
+FUT_SEEDS = (1, 2, 3)
+FUT_DAYS = 7
+FUT_STEP_S = 900                  # one chit-chat line every 15 simulated minutes (672 over 7 days)
+FUT_N_APPT = 30
+FUT_WHAT = ("dentist appointment", "visa interview", "rent payment", "flight", "exam", "medicine refill")
+FUT_WHEN = ("in {n} days at {h}pm", "in {n} days at {h}am", "next {wd} at {h}pm", "on {wd} at {h}am")
+WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+
+def build_future_stream(seed: int, t0: float):
+    """-> (events, appts). Each appointment is stated ONCE in the first 2 days, in a flat tone (valence ~0,
+    arousal -0.2, no surprise label), and falls 2 to 6 days after it was said. Chit-chat fills the week."""
+    from datetime import datetime
+    from emotion.anticipation import parse_event_time
+    rng = random.Random(1000 + seed)
+    keys = [f"{p}'s {w}" for p in PEOPLE for w in FUT_WHAT]
+    rng.shuffle(keys)
+    events, appts = [], []
+    n_chat = FUT_DAYS * 24 * 3600 // FUT_STEP_S
+    said_at = sorted(rng.uniform(0.2, 2.0) * 86400 for _ in range(FUT_N_APPT))
+    for key, off in zip(keys, said_at):
+        now = t0 + off
+        for _ in range(20):                                    # pick a phrasing the parser resolves to 2-6 days out
+            phrase = rng.choice(FUT_WHEN).format(n=rng.randint(2, 6), h=rng.randint(1, 11), wd=rng.choice(WEEKDAYS))
+            when = parse_event_time(f"{key} is {phrase}", now)
+            if when is not None and 2 * 86400 <= when - now <= 7 * 86400:
+                break
+        else:
+            continue
+        text = f"{key} is {phrase}"
+        appts.append({"key": key, "text": text, "said": now, "when": when})
+        events.append({"t": now, "type": "appt", "key": key, "text": text})
+    for i in range(n_chat):
+        events.append({"t": t0 + (i + 1) * FUT_STEP_S, "type": "chat",
+                       "text": f"we talked about {rng.choice(CHAT)} and {rng.choice(CHAT)}, "
+                               f"{' '.join(rng.sample(WORDS, 3))} {i}"})
+    events.sort(key=lambda e: e["t"])
+    probes = sorted((a["when"] - 3 * 3600, a["key"], a["text"]) for a in appts)
+    return events, appts, probes
+
+
+def run_future(condition: str, seed: int, embedder):
+    """Conditions: a_goal (goal relevance + event time from the fallback appraisal), a_plain (the same
+    memory without them), b (flat), c (FIFO). Probe: 3 hours before each event, does top-1 recall by key
+    return the right statement? Probes never reinforce."""
+    from emotion.appraisal_engine import fallback_appraisal
+    t0 = 1_700_000_000.0
+    events, appts, probes = build_future_stream(seed, t0)
+    clock = [t0]
+    if condition == "c":
+        store = FifoStore(embedder, CAPACITY)
+    else:
+        cfg = PlasticConfig(capacity=CAPACITY)
+        if condition == "b":
+            cfg.emotion_gating = False
+            cfg.hardening = False
+        store = PlasticMemory(config=cfg, embedder=embedder, clock=lambda: clock[0])
+    hits, said_alive, n_sleep, last_sleep = [], [], 0, t0
+    due = list(probes)
+    after_stream = None
+
+    def probe(key, text):
+        if condition == "c":
+            return store.answer(key) == text
+        r = store.retrieve(key, top_k=1, reinforce=False, now=clock[0])
+        return bool(r) and r[0].text == text
+
+    for ev in events:
+        while due and due[0][0] <= ev["t"]:
+            tp, key, text = due.pop(0)
+            clock[0] = max(clock[0], tp)
+            hits.append(probe(key, text))
+        clock[0] = max(clock[0], ev["t"])
+        if condition != "c" and clock[0] - last_sleep >= SLEEP_EVERY * STEP_S:
+            store.consolidate()
+            last_sleep = clock[0]
+        if ev["type"] == "appt":
+            if condition == "c":
+                store.write(ev["key"], ev["text"])
+            elif condition == "a_goal":
+                ap = fallback_appraisal(ev["text"], clock[0])
+                store.write(ev["text"], key=ev["key"], valence=0.0, arousal=-0.2,
+                            goal_relevance=ap.goal_relevance, event_time=ap.event_epoch)
+            else:
+                store.write(ev["text"], key=ev["key"], valence=0.0, arousal=-0.2)
+        else:
+            if condition == "c":
+                store.write(ev["text"], ev["text"])
+            else:
+                store.write(ev["text"], valence=random.Random(len(ev["text"])).uniform(-.1, .1), arousal=-0.2)
+        if after_stream is None and clock[0] >= t0 + 3 * 86400:
+            after_stream = sum(probe(a["key"], a["text"]) for a in appts if a["when"] > clock[0])
+            after_total = sum(1 for a in appts if a["when"] > clock[0])
+    for tp, key, text in due:                                  # events after the last chit-chat line
+        clock[0] = max(clock[0], tp)
+        hits.append(probe(key, text))
+    out = {"on_time": 100.0 * sum(hits) / max(1, len(hits)), "day3": 100.0 * (after_stream or 0) / max(1, after_total),
+           "appts": len(appts)}
+    if condition != "c":
+        out["evicted"] = store.stats["evicted"]
+        out["forgotten"] = store.stats["forgotten"]
+        out["stored"] = len(store)
+    else:
+        out["evicted"], out["forgotten"], out["stored"] = len(events) - len(store), 0, len(store)
+    return out
+
+
+FUT_CONDITIONS = ("a_goal", "a_plain", "b", "c")
+FUT_NAMES = {"a_goal": "(a) +goal relevance", "a_plain": "(a) emotion only", "b": "(b) flat, no harden",
+             "c": "(c) FIFO recency"}
+
+
+def future_section(embedder):
+    res = {c: [run_future(c, s, embedder) for s in FUT_SEEDS] for c in FUT_CONDITIONS}
+    n = res["a_goal"][0]["appts"]
+    print(f"\nScenario 2: {n} flat-toned appointments (valence 0, no surprise) said ONCE in the first 2 days of a "
+          f"{FUT_DAYS}-day stream of {FUT_DAYS * 24 * 3600 // FUT_STEP_S} chit-chat lines, capacity {CAPACITY}.")
+    print("Each falls 2-6 days after it was said. Seeds " + str(FUT_SEEDS) + ". Mean (min-max).\n")
+    col, width = 22, 44
+    print(f"{'':{width}}" + "".join(f"{FUT_NAMES[c]:>{col}}" for c in FUT_CONDITIONS))
+    print("-" * (width + col * len(FUT_CONDITIONS)))
+    for key, label in (("on_time", "Recalled 3 h before the event (%)"),
+                       ("day3", "Still recalled at end of day 3, event ahead (%)"),
+                       ("stored", "Items stored at end"), ("evicted", "Evicted for capacity"),
+                       ("forgotten", "Forgotten by decay")):
+        cells = []
+        for c in FUT_CONDITIONS:
+            vals = [r[key] for r in res[c]]
+            cells.append(f"{'%.0f' % np.mean(vals)} ({'%.0f' % min(vals)}-{'%.0f' % max(vals)})".rjust(col))
+        print(f"{label:{width}}" + "".join(cells))
+    print("-" * (width + col * len(FUT_CONDITIONS)))
+    print("(a)+goal gets goal_relevance 0.5 and the event time from the no-LLM fallback appraisal (the cheap")
+    print("date parser), i.e. the weakest appraisal there is. Same stream, capacity and embedder for all rows.\n")
+
+
 def main():
     embedder = HashingEmbedder()
     t0 = time.time()
@@ -286,6 +425,7 @@ def main():
     print(f"Total benchmark time: {time.time() - t0:.1f}s\n")
     print("Before this change (commit 498cd88: valence-only salience, word-overlap contradictions):\n")
     print(PRE_FIX + "\n")
+    future_section(embedder)
 
 
 if __name__ == "__main__":

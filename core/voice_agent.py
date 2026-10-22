@@ -5,6 +5,12 @@ After appraisal, each user turn is also learned by the emotion-gated plastic mem
 plastic_memory.py) with the current valence, arousal and surprise, and what it recalls goes into the
 brain's prompt next to the memory pyramid. It sleeps (consolidates) in the background when Kaki is idle.
 
+Kaki's inner life (core/inner_life.py) rides along: the constitution, her felt urges and her purpose
+go into the prompt (words only), and each turn feeds her drives with what actually happened: thanks
+or corrections, the relationship ledger's trust change, tool outcomes, surprise per topic, and the
+resources the turn used. Its slow sleep (purpose refinement, one evolution step) runs on the
+engine's background tick.
+
 Reasoning side jobs (appraisal, memory consolidation, tool routing, the code-writing fallback) use
 the helper LLM chosen in Settings > Brain, so any provider works. Tool calls that need approval are
 shown here and run only after you type "yes".
@@ -13,6 +19,7 @@ import os
 import sys
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 import threading
+import time
 import uuid
 from audio.voice_capture import VoiceDetector
 from audio.stt_engine import STTEngine
@@ -97,7 +104,7 @@ def main():
         return pipeline.router.route(text)
     
     # Initialize the LLM-based Appraiser
-    appraiser = AppraisalEngine(pipeline.llm)
+    appraiser = AppraisalEngine(pipeline.llm, priorities=lambda: engine.inner_life().self_model.priorities)
     
     # Initialize long-term relationship memory
     user_id = "default_user"
@@ -125,6 +132,10 @@ def main():
         plastic.memory.resolver = ContradictionResolver(pipeline.llm, cfg["resolver_interval_seconds"],
                                                         cfg["resolver_per_hour"])
         reconciler.on_merge.append(plastic.pyramid_merged)   # pyramid merges retire stale plastic traces
+
+    # Drives, purpose and constitution. Rewards go to this console's body, so mood follows the needs.
+    inner = engine.inner_life()
+    inner.body = body
     
     interaction_count = 0
     
@@ -204,17 +215,20 @@ def main():
             # --- THE PREDICTIVE PROCESSING LOOP ---
             
             # 1. Appraise the incoming message (in parallel with routing: both are LLM round-trips)
-            appraisal_future = pool.submit(appraiser.evaluate_input, user_text)
+            appraisal_future = pool.submit(appraiser.appraise, user_text)
             route_future = pool.submit(route_turn, user_text)
-            emotion_weights, entities = appraisal_future.result()
+            appraisal = appraisal_future.result()
+            emotion_weights, entities = appraisal.emotions, appraisal.entities
             print(f"[Appraisal]: {emotion_weights} | Entities: {entities}")
             
             # 2. Trigger the agent's internal states
             # Immediate Mood
             incoming_stimulus = Stimulus(emotion_weights)
             mind.recall_memory(incoming_stimulus)
-            # Long-term Bond
+            # Long-term Bond (its change this turn is a connection signal for the drives)
+            trust_before, friction_before = ledger.trust, ledger.friction
             ledger.process_interaction(emotion_weights, recent_history_str)
+            trust_delta, friction_delta = ledger.trust - trust_before, ledger.friction - friction_before
             
             affect = body.get_affect()
             print(f"[Internal Affect State]: Valence={affect['valence']}, Arousal={affect['arousal']}")
@@ -239,7 +253,9 @@ def main():
             # Emotion-gated plastic memory: recall what stuck, then learn this moment with the current
             # affect as the learning signal (surprise from appraisal, or novelty when appraisal failed).
             engine.mark_activity()
-            plastic_context, learned = plastic.turn(user_text, affect, emotion_weights, new_id) if plastic else ("", None)
+            plastic_context, learned = (plastic.turn(user_text, affect, emotion_weights, new_id,
+                                                    goal_relevance=appraisal.goal_relevance,
+                                                    event_time=appraisal.event_epoch) if plastic else ("", None))
             if learned is not None:
                 print(f"[Plastic memory]: {learned.action} (rate {learned.rate:.2f}, salience {learned.salience:.2f}, "
                       f"surprise {learned.surprise:.2f}" + (f", contradiction via {learned.resolved_by}" if learned.softened else "")
@@ -248,11 +264,14 @@ def main():
             # 4. Format the new emotional state for the system prompt
             emotional_injection = prompt_formatter.generate_system_injection()
             relationship_injection = ledger.generate_relationship_context()
+            inner_injection = inner.prompt_block(user_text)     # constitution, felt urges, purpose
             
             # 2. Sensation & Construct
             # Tools already ran if the routing pass picked any; otherwise the code fallback or the CRM brain answers
             route = route_future.result()
             text_response = None
+            contextual_prompt = ""
+            speak_started = time.time()
 
             with speak_lock:     # a reminder waits until this turn has been spoken
                 if route["mode"] == "tools":
@@ -273,8 +292,8 @@ def main():
 
                     # We inject the RAG memory graph, transient mood, and long-term relationship bond
                     contextual_prompt = "\n".join(
-                        [memory_context, plastic_context, relationship_injection, emotional_injection, "",
-                         f"User: {user_text}"])
+                        [inner_injection, memory_context, plastic_context, relationship_injection, emotional_injection,
+                         "", f"User: {user_text}"])
                     reply_parts = []
 
                     def crm_text_stream():
@@ -310,6 +329,19 @@ def main():
             if learned is not None and text_response:
                 plastic.memory.attach_reply(learned.id, text_response)
             engine.mark_activity()
+
+            # Feed the drives with what this turn actually was. The CRM agent's tokens aren't metered
+            # by core/llm.py (it runs elsewhere), so they're estimated from the text sent and received;
+            # speech time stands in for TTS/GPU seconds.
+            if contextual_prompt:
+                inner.record_usage(len(contextual_prompt) / 4.0, len(text_response or "") / 4.0)
+            inner.record_usage(tts_seconds=max(0.0, time.time() - speak_started))
+            appraised = any(float(v or 0) > 0 for v in emotion_weights.values())
+            inner.after_turn(user_text, text_response or "",
+                             tools=[c.name for c, _ in route.get("results", [])] if route["mode"] == "tools" else [],
+                             trust_delta=trust_delta, friction_delta=friction_delta,
+                             prediction_error=float(emotion_weights.get("surprise", 0) or 0) if appraised else None,
+                             contradicted=bool(learned is not None and learned.softened))
 
             # Keep sliding window capped at 20 messages (10 exchanges)
             if len(chat_history_window) > 20:

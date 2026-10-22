@@ -91,6 +91,9 @@ def _defaults() -> dict:
         },
         # Emotion-gated plastic memory (memory/plastic_memory.py). None = use the environment / default.
         "memory": {"emotion_gated": None, "consolidate_minutes": None},
+        # What Kaki may spend per day (her compute need, emotion/needs.py). Set by the person only:
+        # the engine reads it as a frozen Budget and nothing in Kaki can change it. None = environment.
+        "budget": {"tokens_per_day": None, "usd_per_day": None, "tts_seconds_per_day": None},
     }
 
 
@@ -256,6 +259,39 @@ class Settings:
             "resolver_per_hour": max(0, int(_env_float("KAKI_PLASTIC_RESOLVER_PER_HOUR", 30))),
         }
 
+    def budget_config(self):
+        """The person's daily budget as a frozen emotion.needs.Budget (read-only to the engine)."""
+        from emotion.needs import Budget
+        with self._lock:
+            b = dict(self.data.get("budget") or {})
+
+        def pick(key, env):
+            value = b.get(key)
+            if value is None:
+                raw = (get_env(env) or "").strip()
+                try:
+                    value = float(raw) if raw else None
+                except ValueError:
+                    print(f"[Settings] ignoring {env}: not a number")
+                    value = None
+            return float(value) if value and float(value) > 0 else None
+        return Budget(tokens_per_day=pick("tokens_per_day", "KAKI_BUDGET_TOKENS_PER_DAY"),
+                      usd_per_day=pick("usd_per_day", "KAKI_BUDGET_USD_PER_DAY"),
+                      tts_seconds_per_day=pick("tts_seconds_per_day", "KAKI_BUDGET_TTS_SECONDS_PER_DAY"),
+                      usd_per_1k_input=max(0.0, _env_float("KAKI_PRICE_USD_PER_1K_INPUT", 0)),
+                      usd_per_1k_output=max(0.0, _env_float("KAKI_PRICE_USD_PER_1K_OUTPUT", 0)))
+
+    def inner_life_config(self) -> dict:
+        """Drives, purpose and their slow evolution (core/inner_life.py). The constitution is not a
+        setting: it always applies. KAKI_DRIVES=0 turns the drives (urges, rewards) off."""
+        return {
+            "drives": (get_env("KAKI_DRIVES") or "1").strip().lower() not in ("0", "false", "no", "off"),
+            "path": get_env("KAKI_INNER_LIFE_PATH") or os.path.join(_ROOT, "data", "inner_life.json"),
+            "sleep_hours": max(0.1, _env_float("KAKI_INNER_SLEEP_HOURS", 20)),
+            "idle_seconds": max(0.0, _env_float("KAKI_PLASTIC_IDLE_SECONDS", 120)),
+            "population": max(2, int(_env_float("KAKI_EVOLUTION_POPULATION", 6))),
+        }
+
     def public(self) -> dict:
         """What the browser may see: everything except secrets, which become masked hints."""
         with self._lock:
@@ -337,6 +373,9 @@ class Settings:
             if "memory" in patch:
                 _update_memory(d["memory"], patch["memory"])
 
+            if "budget" in patch:
+                _update_budget(d["budget"], patch["budget"])
+
             changed = {k for k in d if d[k] != before.get(k)}
             if changed:
                 self._save()
@@ -366,6 +405,20 @@ def _update_memory(m: dict, patch):
             if not 1 <= value <= 24 * 60:
                 raise ValueError("memory.consolidate_minutes must be between 1 and 1440")
         m["consolidate_minutes"] = value
+
+
+def _update_budget(b: dict, patch):
+    """Validate the "budget" part of a settings patch (the person's own choice). null = environment."""
+    if not isinstance(patch, dict):
+        raise ValueError("budget must be an object")
+    for key, top in (("tokens_per_day", 1e9), ("usd_per_day", 1e5), ("tts_seconds_per_day", 86400 * 10)):
+        if key in patch:
+            value = patch[key]
+            if value is not None:
+                value = float(value)
+                if not 0 < value <= top:
+                    raise ValueError(f"budget.{key} must be a positive number")
+            b[key] = value
 
 
 def _update_tools(t: dict, patch):

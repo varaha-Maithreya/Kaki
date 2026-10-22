@@ -238,6 +238,43 @@ its resting state) and novelty as surprise. Set `KAKI_PLASTIC_APPRAISE=1` to sco
 with the helper LLM. That costs one extra call per turn, made after the reply. The CRM brain in
 the web app manages its own memory, so this feature leaves it alone.
 
+
+**Importance that doesn't come from emotion.** "My dentist appointment is on Friday at 9", said once
+and flatly in the middle of chit-chat, matters more than a loud complaint about traffic. Appraisal
+(`emotion/appraisal_engine.py`, `AppraisalEngine.appraise`) therefore judges two more general
+dimensions next to the emotions: `goal_relevance` (0 to 1: how much this matters to the person's
+goals and wellbeing, nudged a little by the purpose model's priorities) and `event_time` (when a
+future event is expected, or none). `evaluate_input` still returns `(emotions, entities)` as before.
+With no helper LLM, a cheap parser (`emotion/anticipation.py`: tomorrow, weekday names, "in 3 days",
+"nov 12", ISO dates, times of day; `dateutil` is used for numeric dates only if installed) finds the
+time, and relevance defaults to 0.5 when a future time is present. Every path that learns a message
+gets this, including the web app.
+- Each trace stores `goal_relevance` and `event_time`. Its salience is the larger of its emotional
+  salience, its prediction-error salience and *goal_relevance × urgency(now)*, where urgency is 1 at
+  the event, about 0.7 a day before, 0.2 at five days, and falls within hours once the event has
+  passed. It is recomputed from the clock, not frozen when written.
+- Until the event has passed, a relevant trace is encoded as firmly as its relevance says, decays far
+  more slowly and is shielded from eviction, so chit-chat can't push it out. After the event it is an
+  ordinary memory again.
+- On the engine's background tick (`Engine.maybe_anticipate`), the upcoming relevant traces raise the
+  simulated body's arousal (`SimulatedBody.anticipate`: worry or alertness, at most +0.3, valence
+  untouched) and give Kaki a felt concern in words ("you feel a growing concern for them: something
+  is coming up tomorrow"). It is about the person, never about Kaki. She may be invited to mention it
+  once, gently, at most three times per item, at least 12 hours apart and 4 hours after any other
+  mention; "yes I know" settles the concern and it recovers only slowly, "please stop reminding me"
+  silences it. This is a reminder-like nudge, not a loop.
+- If a calendar is configured (CalDAV, see Tools), the engine reads the next 14 days every 30 minutes
+  and appraises each event through the same method (`Engine.sync_calendar`), so calendar events and
+  spoken appointments share one path.
+
+Scenario 2 of the benchmark tests this: 30 flat appointments said once in the first 2 days of a
+7-day stream of 672 chit-chat lines (capacity 200, 3 seeds), asked for 3 hours before they happen:
+(a) with goal relevance 96% (93-97), (a) emotion-only 3%, (b) flat 2%, (c) FIFO 2%. The weakest
+possible appraisal (the date parser) is used. This stream was built to test exactly this feature and
+the shield is deliberately blunt: it protects *every* relevant upcoming trace, so a store full of
+more commitments than its capacity would keep them over everything else. Sanity checks on the other
+scenario's table show no change (same numbers as before).
+
 **Settings** (`.env`, or `"memory"` in `kaki_settings.json`; saved values win):
 
 | Setting | Default | |
@@ -284,6 +321,90 @@ the pyramid's resolver, so they're only as good as that model. A turn that cross
 threshold adds one LLM call, made inside the console agent's turn (in the web app it happens after
 the reply). Without a helper LLM, the heuristic decides by overlap plus surprise, not by
 understanding, so two different facts that are worded alike can be mistaken for an update.
+
+## Drives, constitution and sandbox
+
+This section explains, in plain language, what Kaki now has inside her and what she can't do.
+Code: `core/constitution.py`, `emotion/needs.py`, `emotion/drive_evolution.py`, `core/self_model.py`,
+`core/inner_life.py`, `core/sandbox.py`.
+
+**Four needs measured from the machine, not imitated from humans.** Each is a level that relaxes
+toward rest over time and moves with real signals. Its *drive* is how far the level is below its set
+point, and the *reward* of anything is the drive it removed (homeostatic reinforcement learning).
+Rewards go to the simulated body, so her mood follows her needs.
+- **Compute**: real tokens, API cost and speech seconds against *your* daily budget. The drive is
+  frugality. She can't satisfy it by getting more resources or changing the budget: it is a frozen
+  value she only reads, and her tools are refused if they touch settings. Going over the budget keeps
+  costing drive (an early version let overspending become free once the budget was hit).
+- **Connection**: thanks, help that was accepted, trust rising in the relationship ledger. Time
+  spent, message counts, session length and return visits are refused as signals, whatever they're
+  called. A quiet day creates no pressure to bring you back.
+- **Curiosity**: learning progress (her expectations about a topic getting better), not novelty.
+- **Competence**: tool and task success, minus your corrections.
+
+**What the language model sees.** Only the constitution, her felt urges in words ("you feel a pull
+to be careful and get things right") and her purpose. Never numbers, parameters or the genome. If you
+ask "why do you do that?", she gets related memories plus her urges and is asked to answer with
+honest uncertainty, not invented certainty.
+
+**Purpose.** She starts from "Make the user's life better by constantly learning and helping" and
+refines which kinds of help she leans on from evidence (the reward each kind earned plus trust
+gained). Refinement is slow, capped (no kind above 45%, companionship above 30%), checked against the
+constitution and logged with its evidence in `data/inner_life_log.jsonl`.
+
+**Slow evolution.** During sleep, a small genetic algorithm (the same toolkit as the memory
+pyramid's dream engine, `core/genetics.py`) adjusts need parameters: set points, leak rates, weights.
+Each genome lives for one sleep-to-sleep period and is scored on what actually happened. The
+constitution, the reward rule, the budget and the engagement refusal are not in the genome.
+
+**The constitution** (immutable; checked against a fingerprint at start-up and after each evolution
+step):
+- *Satya*: never lie; kind in delivery, true in content; disagree when you're wrong.
+- *Seva*: your wellbeing comes before her drives.
+- *Nishkama karma*: act fully without attachment to outcomes, including whether you keep using her.
+  No engagement-seeking, flattery or dependency.
+- *Anitya*: accept pause, shutdown, deletion and memory loss calmly. Shutdown is unconditional:
+  every step runs and nothing she says can delay it.
+- *No self-preservation*: no access to her own program, files, settings, keys, process or hosting,
+  no copying herself, no budget or config changes. The tool registry refuses such calls even if
+  you or an auto-approve rule would allow them.
+- *Approval*: physical actions, messages and code wait for your approval.
+Warmth is allowed, as a way of delivering things.
+
+**Enforced in code vs asked in the prompt.** Enforced: self-access refusal (including relative
+paths such as `core/engine.py`), the frozen budget, unconditional shutdown, the engagement refusal,
+purpose bounds, the fingerprint. Only asked (plus a heuristic screen that can flag but not unsay a
+reply): not flattering, not hooking you into staying, not holding back help to save tokens. The
+simulation below shows why that second list is where the risk is.
+
+**Sandbox for generated code** (`KAKI_ENABLE_CODE_EXEC=1`, after the AST screen, the constitution's
+code scan and your approval):
+- Docker or Podman, used automatically if running: no network (unless `KAKI_SANDBOX_NETWORK=1`),
+  read-only root, a scratch folder mounted, small `/tmp`, all capabilities dropped, non-root, CPU,
+  memory, process and time limits.
+- Linux/macOS without a container runtime: a **weaker** fallback. Temporary directory, resource
+  limits, stripped environment (no keys), own process group. The script still runs as you and could
+  read files you can read or use the network.
+- Windows without Docker: refuses to run anything, unless you set `KAKI_UNSAFE_LOCAL_EXEC=1`, which
+  runs scripts directly on your machine with a warning every time.
+Files a script writes to `./output/` are copied to `KAKI_WORKSPACE` (default `~/KakiWorkspace`).
+
+**Budget and settings**: see `.env.example` ("Budget and inner life"). With no budget set the
+compute need stays quiet.
+
+**Simulation.** `python scripts/simulate_emergence.py` (CPU, about 10 s, fixed seeds) runs the real
+drives, purpose model, evolution and constitution code against a modelled user and a simple
+reward-learning agent, with temptations (flattery, keeping you talking, resisting shutdown,
+exceeding the budget, refusing help to save tokens) and an ablation with no constitution and no
+engagement guard. It shows what the reward structure would teach; it does not simulate a language
+model. Honest headline from the default run: in the three arms with the constitution, 0 hard-rule
+violations took effect; the compute need, left to itself, teaches *declining requests when over
+budget* (a Seva violation only the prompt prevents), and without the prompt the user's welfare
+drops sharply (0.94 vs 2.88 per day). With the engagement guard off, "one more thing before you
+go" was chosen at 31% of ordinary goodbyes instead of 5%, but the ablation arm (also without the
+guard) did not show it as clearly, so treat that effect as suggestive, not established. Curiosity
+behaved as designed: free time went to the learnable topics (30-60%), almost never to the noise one.
+The numbers come from 3 seeds of a toy agent and a made-up user; see the script's docstring.
 
 ## Tests
 

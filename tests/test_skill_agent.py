@@ -27,9 +27,13 @@ class FakeLLM:
 def agent(monkeypatch, tmp_path):
     monkeypatch.setenv("KAKI_ENABLE_CODE_EXEC", "1")
 
+    from core import sandbox
+
     def make(*replies, confirm=None):
         a = sub.DynamicSkillAgent(confirm=confirm, llm=FakeLLM(*replies))
         a.skills_dir = str(tmp_path)
+        cfg = sandbox.SandboxConfig(workspace=str(tmp_path / "workspace"))
+        a.sandbox = sandbox.PosixBackend(cfg) if os.name == "posix" else sandbox.UnsafeLocalBackend(cfg)
         return a
     return make
 
