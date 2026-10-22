@@ -85,6 +85,22 @@ class SimulatedBody:
         spikes = [s for t, s, src in getattr(self, "prediction_errors", []) if t >= since and src != exclude_source]
         return max(spikes, default=0.0)
 
+    ANTICIPATION_MAX_RISE = 0.3   # most that worry about upcoming events can add to arousal (gentle, capped)
+
+    def anticipate(self, level: float):
+        """Anticipatory concern (emotion/anticipation.py): 0..1, set on every background tick. It lifts
+        the arousal that get_affect() reports by at most ANTICIPATION_MAX_RISE; it fades by itself if the
+        ticks stop, and it never touches valence or the prediction-error record."""
+        self.anticipation = min(1.0, max(0.0, float(level)))
+        self._anticipation_at = time.time()
+
+    def _anticipation_now(self) -> float:
+        level = getattr(self, "anticipation", 0.0)
+        if not level:
+            return 0.0
+        hours = max(0.0, time.time() - getattr(self, "_anticipation_at", time.time())) / 3600.0
+        return level * (self.AROUSAL_RETAIN ** hours)
+
     def trigger_reward(self, amount: float):
         """Positive outcome. Impact is amplified if the agent is highly aroused."""
         self._decay()
@@ -102,7 +118,8 @@ class SimulatedBody:
 
     def get_affect(self):
         self._decay()
+        arousal = min(1.0, self.arousal + self.ANTICIPATION_MAX_RISE * self._anticipation_now())
         return {
             "valence": round(self.valence, 3),
-            "arousal": round(self.arousal, 3)
+            "arousal": round(arousal, 3)
         }
