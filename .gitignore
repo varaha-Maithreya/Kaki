@@ -22,6 +22,6 @@ skills/task_*.py
 *.log
 4.52.1
 
-# crm/ is its own git repository (the vendored trycompai/crm + agent), not part of this repo's
-# history. Wire it in explicitly as a submodule if you want it tracked here.
-/crm/
+# enterprise/crm/agent is its own git repository (the vendored trycompai/crm + agent), not part of this
+# repo's history. Wire it in as a submodule (see .gitmodules) if you want it tracked here.
+/enterprise/crm/agent/

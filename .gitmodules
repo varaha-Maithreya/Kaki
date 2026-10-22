@@ -1,3 +1,3 @@
-[submodule "components/crm"]
-	path = components/crm
+[submodule "enterprise/crm/agent"]
+	path = enterprise/crm/agent
 	url = https://github.com/trycompai/crm.git
