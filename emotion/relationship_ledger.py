@@ -85,6 +85,8 @@ class RelationshipLedger:
 
     def _generate_journal_entry(self, recent_chat_history: str):
         """Synthesizes the numerical shift into a semantic narrative."""
+        if self.llm is None:         # no helper model configured: the numbers still update, no journal
+            return
         prompt = f"""
         You are an AI reflecting on your evolving relationship with a user.
         Previous state: Trust({self.last_log_trust:.2f}), Intimacy({self.last_log_intimacy:.2f}), Friction({self.last_log_friction:.2f})
