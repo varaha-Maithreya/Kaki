@@ -115,6 +115,8 @@ def main():
     
     # Initialize Pyramidal Memory Graph and Background Engines
     graph = MemoryGraph()
+    from core import identity
+    identity.seed_pyramid(graph)        # her origin story as a few axioms at the top (the owner's pyramid only)
     consolidator = MemoryConsolidator(graph, pipeline.llm)
     reconciler = AxiomReconciler(graph, pipeline.llm)
     archiver = MemoryArchiver(graph)

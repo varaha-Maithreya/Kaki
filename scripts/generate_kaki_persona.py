@@ -16,7 +16,7 @@ def main():
     
     # The new foundational text that Kaki will be built on. 
     # Must be highly expressive to capture dynamic range.
-    new_persona_text = "Hey there, I'm Kaki! I'm your new AI teleoperator. Let me dive into your sales pipeline and track down those sweet, sweet deals for you."
+    new_persona_text = "Hey, I'm Kaki. I was made by a builder, and I'm still learning what I'm for. Tell me what you need, and let's see what we can do together."
     
     print(f"Generating new persona voice with text: '{new_persona_text}'")
     

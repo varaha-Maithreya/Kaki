@@ -329,6 +329,7 @@ class Settings:
             "sleep_hours": max(0.1, _env_float("KAKI_INNER_SLEEP_HOURS", 20)),
             "idle_seconds": max(0.0, _env_float("KAKI_PLASTIC_IDLE_SECONDS", 120)),
             "population": max(2, int(_env_float("KAKI_EVOLUTION_POPULATION", 6))),
+            "reflect": (get_env("KAKI_ORIGIN_REFLECTION") or "1").strip().lower() not in ("0", "false", "no", "off"),
         }
 
     def public(self) -> dict:
