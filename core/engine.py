@@ -9,6 +9,8 @@ joins them. Everything the GUI changes goes through here, live, without restarti
     engine.set_voice(wav_path, transcript)           # reference voice, survives backend switches
     engine.set_system_prompt(text)                   # persona prompt, survives provider switches
     engine.busy                                      # True while a reply is streaming
+    engine.tools / engine.approvals                  # tool registry + approval gate (tools/)
+    engine.approve(pending_id)                       # run an action the person approved in the app
 
 Loading the local voice model takes a while, so it happens on a background thread: the server (and
 the GUI) are up instantly, and the status endpoint reports progress.
@@ -17,13 +19,17 @@ the GUI) are up instantly, and the status endpoint reports progress.
 import os
 import threading
 import time
-from typing import Optional
+from collections import deque
+from typing import Callable, Optional
 
 from core.llm import PROVIDERS, ChatLLM, LLMError
 from core.settings import Settings, normalize_worker_url
+from tools.registry import ApprovalGate, ToolRegistry, ToolResult
 
 BRAIN_KEYS = ("brain", "providers")
 VOICE_KEYS = ("voice",)
+TOOL_KEYS = ("tools",)
+MAX_NOTIFICATIONS = 50
 
 
 class Engine:
@@ -40,6 +46,14 @@ class Engine:
         self._voice = None                    # (path, text) chosen via set_voice; None = default persona
         self._system_prompt = None
         self._idle_actions = []
+        # Tools: rebuilt from settings on start and whenever the "tools" section changes.
+        self.tools = ToolRegistry()
+        self.approvals = ApprovalGate()           # no console here: approvals queue for the app
+        self._mcp = None
+        self._reminder_store = None
+        self._scheduler = None
+        self.notifications = deque(maxlen=MAX_NOTIFICATIONS)
+        self._listeners = []
 
     # ------------------------------------------------------------------ pipeline
     @property
@@ -65,6 +79,7 @@ class Engine:
             if self._started:
                 return
             self._started = True
+        self.start_tools()
         self._rebuild_brain()
         if self.settings.data["onboarded"] or self.settings.voice["mode"] == "browser":
             self._restart_voice()
@@ -72,10 +87,21 @@ class Engine:
             # First run: don't start a multi-GB download before the person has chosen where the voice runs.
             self.voice_state = {"state": "waiting", "detail": "Finish setup to choose where the voice runs.", "hint": ""}
 
+    def shutdown(self):
+        """Stop background work (reminder checks, MCP server processes). Safe to call more than once."""
+        if self._scheduler is not None:
+            self._scheduler.stop()
+        with self._lock:
+            mcp, self._mcp = self._mcp, None
+        if mcp is not None:
+            mcp.close(self.tools)
+
     # ------------------------------------------------------------------ settings
     def apply(self, patch: dict) -> dict:
         result = self.settings.update(patch)
         changed = set(result["changed"])
+        if changed & set(TOOL_KEYS):
+            self._rebuild_tools()
         if changed & set(BRAIN_KEYS):
             self._rebuild_brain()
         if changed & set(VOICE_KEYS) or ("onboarded" in changed and self.tts is None):
@@ -94,7 +120,7 @@ class Engine:
         try:
             if not pid:
                 raise LLMError("Choose a brain for Kaki.", "Open Settings > Brain and pick a provider.")
-            brain = build_brain(self.settings, self._system_prompt)
+            brain = build_brain(self.settings, self._system_prompt, toolbox=self.toolbox)
         except LLMError as e:
             err = (str(e), e.hint)
         except RuntimeError as e:        # CrmBrain without its bridge secret
@@ -114,6 +140,103 @@ class Engine:
             return ChatLLM(cfg) if cfg else None
         except LLMError:
             return None
+
+    # ------------------------------------------------------------------ tools
+    def start_tools(self):
+        """Load tools and start the reminder scheduler, without the brain or voice (console agent)."""
+        self._rebuild_tools()
+        self._start_reminders()
+
+    def toolbox(self):
+        """-> (registry, approval gate) for the brain, read on every turn so rebuilds apply live."""
+        return self.tools, self.approvals
+
+    def reminder_store(self):
+        if self._reminder_store is None:
+            from tools.reminders import ReminderStore
+            self._reminder_store = ReminderStore()
+        return self._reminder_store
+
+    def _rebuild_tools(self):
+        from tools import build_registry
+
+        cfg = self.settings.tool_config()
+        code_agent = None
+        if cfg.get("code_exec"):
+            from core.subagents import DynamicSkillAgent
+            code_agent = DynamicSkillAgent(llm=None)     # uses helper_llm() lazily
+        try:
+            registry, mcp = build_registry(cfg, reminder_store=self.reminder_store(), code_agent=code_agent)
+        except Exception as e:
+            print(f"[Engine] tools failed to load: {e!r}")
+            registry, mcp = ToolRegistry(), None
+        self.approvals.auto_approve = list(cfg.get("auto_approve") or [])
+        with self._lock:
+            old_mcp, self._mcp = self._mcp, mcp
+            self.tools = registry
+        if old_mcp is not None:
+            old_mcp.close()
+        if mcp is not None:
+            # Servers can take seconds to start (npx downloads, remote handshakes): never block startup.
+            threading.Thread(target=mcp.start, args=(registry,), daemon=True, name="mcp-start").start()
+        print(f"[Engine] tools: {', '.join(t.name for t in registry.tools()) or '(none configured)'}")
+
+    def tool_status(self) -> dict:
+        with self._lock:
+            registry, mcp = self.tools, self._mcp
+        return {
+            "tools": [{"name": t.name, "description": t.description, "requires_approval": t.requires_approval,
+                       "source": t.source} for t in registry.tools()],
+            "mcp": dict(mcp.status) if mcp is not None else {},
+            "auto_approve": list(self.approvals.auto_approve),
+            "pending": [a.public() for a in self.approvals.pending()],
+        }
+
+    def approve(self, pending_id: str) -> ToolResult:
+        """Run a queued action the person approved in the app and post its outcome as a notification."""
+        result = self.tools.run_approved(self.approvals, pending_id)
+        if result.tool:
+            self.notify({"type": "action", "tool": result.tool, "ok": result.ok, "text": result.content[:500]})
+        return result
+
+    def deny(self, pending_id: str) -> bool:
+        return self.approvals.take(pending_id) is not None
+
+    # ------------------------------------------------------------------ reminders / notifications
+    def _start_reminders(self):
+        from tools.reminders import ReminderScheduler
+        if self._scheduler is None:
+            self._scheduler = ReminderScheduler(self.reminder_store(), self._on_reminder_due)
+            self._scheduler.start()
+
+    def _on_reminder_due(self, reminder: dict):
+        note = {"type": "reminder", "id": reminder["id"], "text": reminder["text"], "due": reminder["due"]}
+        if self.busy:
+            # Don't talk over a reply that's streaming: deliver when the pipeline goes idle.
+            with self._lock:
+                self._idle_actions.append(lambda: self.notify(note))
+        else:
+            self.notify(note)
+
+    def add_listener(self, callback: Callable[[dict], None]):
+        """callback(note) for reminders and approved actions, e.g. the console agent speaks them."""
+        self._listeners.append(callback)
+
+    def notify(self, note: dict):
+        note = dict(note, at=time.time())
+        self.notifications.append(note)
+        print(f"[Kaki] {note.get('type')}: {note.get('text')}")
+        for cb in list(self._listeners):
+            try:
+                cb(note)
+            except Exception as e:
+                print(f"[Engine] notification listener failed: {e!r}")
+
+    def take_notifications(self) -> list:
+        with self._lock:
+            out = list(self.notifications)
+            self.notifications.clear()
+        return out
 
     # ------------------------------------------------------------------ voice
     def _set_voice_state(self, gen, state, detail="", hint=""):
