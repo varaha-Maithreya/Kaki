@@ -127,7 +127,8 @@ class ApprovalGate:
     Decides whether an approval-required call may run now. `confirm(tool_name, summary) -> bool` is an
     interactive callback (console prompt); without one, calls are queued for approval from the app.
     `auto_approve` entries are tool names or "tool:pattern" (fnmatch on the tool's approval key),
-    e.g. "ha_call_service:light.*" approves light services only.
+    e.g. "ha_call_service:light.*" approves light services only. The tool part may itself be a
+    pattern: "skill_*" pre-approves every saved skill (the owner's explicit choice).
     """
 
     def __init__(self, confirm: Optional[Callable[[str, str], bool]] = None, auto_approve: Iterable[str] = (),
@@ -142,7 +143,7 @@ class ApprovalGate:
         key = tool.key_for(args)
         for entry in self.auto_approve:
             name, _, pattern = entry.partition(":")
-            if name != tool.name:
+            if not fnmatch.fnmatchcase(tool.name, name):     # a tool name or a pattern like "skill_*"
                 continue
             if not pattern or (key and fnmatch.fnmatchcase(key, pattern)):
                 return True

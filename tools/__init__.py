@@ -28,40 +28,85 @@ def _lazy(factory):
     return get
 
 
-def code_tool(agent) -> Tool:
+def code_tool(agent, kit=None) -> Tool:
     """The fallback for anything no structured tool covers: DynamicSkillAgent drafts a script first, so
-    the approval prompt shows the exact code that will run (and nothing else ever runs)."""
+    the approval prompt shows the exact code that will run (and nothing else ever runs).
+
+    With a skill kit (core/skills.py): a saved skill that fits the request is run instead of writing new
+    code, and a script that ran and could be verified is saved as a skill afterwards. Approval is
+    unchanged: the person still approves the code that runs."""
     from core.subagents import SkillError
 
     def prepare(args):
+        if kit is not None:
+            hit = kit.reusable_for(args["task"])
+            if hit is not None:
+                required = (hit.input_schema or {}).get("required") or []
+                if required and not all(k in (args.get("args") or {}) for k in required):
+                    raise ToolError(f"A saved skill already does this: use skill_{hit.name} "
+                                    f"(it needs {', '.join(required)}). No new code is needed.")
+                return {**args, "_skill": hit.name, "_code": hit.code}
         try:
             return {**args, "_code": agent.draft(args["task"])}
         except SkillError as e:
             raise ToolError(str(e)) from None
 
     def run(args):
+        if args.get("_skill") and kit is not None:
+            return kit.run_tool(args["_skill"], dict(args.get("args") or {}))
         try:
-            return agent.run_code(args["_code"])
+            if kit is None:
+                return agent.run_code(args["_code"], args["args"]) if args.get("args") else agent.run_code(args["_code"])
+            result = agent.run_code_result(args["_code"], args.get("args"))
         except SkillError as e:
             raise ToolError(str(e)) from None
+        text = result.as_text()
+        if kit is not None:
+            try:
+                outcome = kit.learner.consider(args["task"], args["_code"], result, args.get("args"),
+                                               args.get("verify"), args.get("expect_contains"), args.get("name"))
+                if outcome.message:
+                    text += "\n" + outcome.message
+            except SkillError as e:
+                print(f"[Skills] not saved: {e}")
+            except Exception as e:
+                print(f"[Skills] learning failed: {e!r}")
+        return text
+
+    def describe(a):
+        if a.get("_skill"):
+            return f"Run your saved skill '{a['_skill']}':\n" + a.get("_code", "")
+        return "Run this Python script:\n" + a.get("_code", "(not drafted)")
 
     return Tool(
         "run_python_task",
         "LAST RESORT: write and run a short Python script on this computer for a task no other tool can do "
-        "(e.g. checking disk space or reading a local file). The person must approve the script first.",
+        "(e.g. checking disk space or reading a local file). The person must approve the script first. "
+        "A saved skill that fits is reused instead of writing new code; a script you can confirm worked is "
+        "saved as a new skill. Optionally say how you will CONFIRM it worked: `expect_contains` (words its "
+        "output must contain) and, for anything that acts on a device, `verify` (a read-only tool to read the "
+        "state back, e.g. {\"tool\": \"ha_get_state\", \"arguments\": {\"entity_id\": \"light.kitchen\"}, "
+        "\"expect\": {\"state\": \"on\"}}).",
         run,
-        {"type": "object", "properties": {"task": {"type": "string", "description": "What the script should do"}},
+        {"type": "object", "properties": {
+            "task": {"type": "string", "description": "What the script should do"},
+            "args": {"type": "object", "description": "Inputs for the script, available to it as ARGS"},
+            "expect_contains": {"type": "array", "items": {"type": "string"},
+                                "description": "Words the output must contain if it worked"},
+            "verify": {"type": "object", "description": "Read-back check: tool, arguments, expect"},
+            "name": {"type": "string", "description": "A short snake_case name if it is saved as a skill"}},
          "required": ["task"]},
-        requires_approval=True, prepare=prepare, source="code",
-        describe=lambda a: "Run this Python script:\n" + a.get("_code", "(not drafted)"),
+        requires_approval=True, prepare=prepare, source="code", describe=describe,
     )
 
 
 def build_registry(config: dict, reminder_store=None, code_agent=None,
-                   ros2_available: Optional[Callable[[], bool]] = None):
+                   ros2_available: Optional[Callable[[], bool]] = None, skill_kit=None):
     """
     -> (ToolRegistry, McpManager or None). `config` is Settings.tool_config(). MCP servers are not
     started here (that can take seconds); call mcp.start(registry) on a background thread.
+    `skill_kit`: a core.skills.SkillKit; with code execution on, its skills_* tools and one skill_<name>
+    tool per saved skill are offered, and run_python_task reuses and saves skills.
     """
     from tools import calendar_caldav, homeassistant, mqtt, reminders, ros2
 
@@ -102,7 +147,10 @@ def build_registry(config: dict, reminder_store=None, code_agent=None,
             registry.register(t)
 
     if code_agent is not None and getattr(code_agent, "enabled", False):
-        registry.register(code_tool(code_agent))
+        registry.register(code_tool(code_agent, skill_kit))
+        if skill_kit is not None and skill_kit.enabled:
+            for t in skill_kit.tools():
+                registry.register(t)
 
     mcp = None
     servers = config.get("mcp_servers") or []
