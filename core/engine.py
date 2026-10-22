@@ -27,6 +27,7 @@ from datetime import datetime
 from typing import Callable, Optional
 
 from core.llm import PROVIDERS, ChatLLM, LLMError
+from core.people import PeopleManager
 from core.settings import Settings, normalize_worker_url
 from tools.registry import ApprovalGate, ToolRegistry, ToolResult
 
@@ -71,6 +72,8 @@ class Engine:
         self._inner = None                    # InnerLife: drives, purpose, evolution (built on first use)
         self._inner_lock = threading.Lock()
         self._inner_sleep_lock = threading.Lock()
+        # Everyone who isn't the owner: identity, session binding and each person's isolated state.
+        self.people = PeopleManager(self)
 
     # ------------------------------------------------------------------ pipeline
     @property
@@ -139,7 +142,11 @@ class Engine:
             from core.llm import remove_usage_listener
             remove_usage_listener(self._on_llm_usage)
 
+        def save_people():
+            self.people.close()
+
         return unconditional_shutdown([("scheduler", stop_scheduler), ("memory", save_memory),
+                                       ("people", save_people),
                                        ("inner life", save_inner), ("mcp", close_mcp), ("metering", stop_metering)])
 
     # ------------------------------------------------------------------ settings
@@ -169,7 +176,7 @@ class Engine:
             if not pid:
                 raise LLMError("Choose a brain for Kaki.", "Open Settings > Brain and pick a provider.")
             brain = build_brain(self.settings, self._system_prompt, toolbox=self.toolbox, memory=self.memory_hook,
-                                inner=self.inner_life)
+                                inner=self.inner_life, people=self.people)
         except LLMError as e:
             err = (str(e), e.hint)
         except RuntimeError as e:        # CrmBrain without its bridge secret
@@ -336,6 +343,27 @@ class Engine:
         self.maybe_consolidate()
         self.maybe_sleep_inner()
         self.maybe_anticipate()
+        self.maybe_serve_people()
+
+    def maybe_serve_people(self, now: Optional[float] = None):
+        """Each tick: fire due reminders into their own person's queue and erase people past retention.
+        (The owner's reminders, memory sleep and anticipation above never see anyone else's.)"""
+        now = time.time() if now is None else now
+        try:
+            self.people.collect_due(now)
+            self.people.sweep_retention(now)
+            # Each loaded person's memory sleeps on its own (never merged or replayed with anyone else's).
+            from memory.plastic_memory import SleepGate
+            cfg = self.settings.memory_config()
+            gate = SleepGate(cfg["consolidate_minutes"] * 60, cfg["idle_seconds"])
+            for scope in self.people.loaded():
+                hook = scope.memory
+                if hook is not None:
+                    scope.anticipation.update(now)
+                if hook is not None and gate.due(now, hook.memory.last_consolidated, self._last_activity, self.busy):
+                    hook.memory.consolidate(now=now, pyramid=scope.pyramid)
+        except Exception as e:
+            print(f"[Engine] people upkeep failed: {e!r}")
 
     CALENDAR_SYNC_S = 1800.0
 
@@ -440,6 +468,11 @@ class Engine:
             return None
         try:
             report = inner.sleep(now)
+            for scope in self.people.loaded():         # each caller's own model, from their own evidence only
+                try:
+                    inner.refine_person(scope)
+                except Exception as e:
+                    print(f"[InnerLife] refining a caller's model failed: {e!r}")
         finally:
             self._inner_sleep_lock.release()
         print(f"[InnerLife] slept: purpose {'refined' if report.get('purpose') else 'unchanged'}, "

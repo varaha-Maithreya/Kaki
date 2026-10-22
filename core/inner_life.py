@@ -27,7 +27,8 @@ import time
 from typing import Callable, Dict, List, Optional
 
 from core import constitution
-from core.self_model import (SelfModel, claims_certainty, classify_help, introspection_block, is_why_question)
+from core.people import current_scope
+from core.self_model import (Episode, SelfModel, claims_certainty, classify_help, introspection_block, is_why_question)
 from emotion.drive_evolution import DriveEvolver, TenureStats
 from emotion.needs import (DEFAULT_PARAMS, Budget, EngagementRefused, HomeostaticDrives, ResourceMeter,
                            detect_feedback, is_pure_feedback, topics_of, urge_block)
@@ -58,12 +59,34 @@ class InnerLife:
         self.evolver = DriveEvolver(population=population, rng=rng, seed_params=seed_params)
         self.stats = TenureStats()
         self.last_sleep = clock()
-        self._pending: Optional[dict] = None          # the last episode of help, awaiting the person's reaction
-        self._turn: dict = {"reward": 0.0, "tool_kind": None}   # what this turn has cost and achieved so far
+        self._owner_ep = Episode()      # the owner's: last episode of help awaiting their reaction, this turn's cost
         self._last_save = 0.0
         self._load()
         self._apply_genome()
         constitution.audit.listeners.append(self._on_audit)
+
+    # The owner's episode state (other people keep theirs in their own PersonScope).
+    @property
+    def _pending(self):
+        return self._owner_ep.pending
+
+    @_pending.setter
+    def _pending(self, value):
+        self._owner_ep.pending = value
+
+    @property
+    def _turn(self):
+        return self._owner_ep.turn
+
+    @_turn.setter
+    def _turn(self, value):
+        self._owner_ep.turn = value
+
+    def _ep(self, scope=None) -> Episode:
+        """The episode state of whoever this call is about. Without a scope, the ambient one (set by the
+        brain around a person's turn) so that cost metering lands on the right person's reply."""
+        scope = scope if scope is not None else current_scope.get()
+        return self._owner_ep if scope is None else scope.episode
 
     @property
     def body(self):
@@ -88,26 +111,34 @@ class InnerLife:
             self.drives.tick()
             return self.drives.urges()
 
-    def prompt_block(self, user_text: str = "") -> str:
-        """Everything the conversation model may know about Kaki's inner life, in words only."""
+    def prompt_block(self, user_text: str = "", scope=None) -> str:
+        """Everything the conversation model may know about Kaki's inner life, in words only.
+        `scope`: a PersonScope when talking to someone other than the owner. Kaki's own urges and the
+        constitution are the same for everyone; the concern for upcoming events, the purpose as refined
+        for them and the memories behind an introspection answer are theirs alone."""
         parts = [constitution.prompt_block()]
         urges = self.urges()
         concerns = []
-        if self.anticipation is not None:
+        anticipation = scope.anticipation if scope is not None else self.anticipation
+        self_model = scope.self_model if scope is not None else self.self_model
+        if anticipation is not None:
             try:
-                concerns = self.anticipation.concern_lines(claim=True)
+                concerns = anticipation.concern_lines(claim=True)
             except Exception as e:
                 print(f"[InnerLife] anticipation failed: {e!r}")
         if urges or concerns:
             parts.append(urge_block(urges + concerns))
-        parts.append(self.self_model.prompt_block())
+        parts.append(self_model.prompt_block())
         if is_why_question(user_text):
-            parts.append(introspection_block(user_text, self._related_memories(user_text), urges,
-                                             self.self_model.statement()))
+            parts.append(introspection_block(user_text, self._related_memories(user_text, scope), urges,
+                                             self_model.statement()))
         return "\n\n".join(parts)
 
-    def _related_memories(self, text: str) -> List[str]:
-        hook = self.memory() if callable(self.memory) else self.memory
+    def _related_memories(self, text: str, scope=None) -> List[str]:
+        if scope is not None:
+            hook = scope.memory
+        else:
+            hook = self.memory() if callable(self.memory) else self.memory
         mem = getattr(hook, "memory", hook)
         if mem is None or not hasattr(mem, "retrieve"):
             return []
@@ -129,7 +160,8 @@ class InnerLife:
 
     def after_turn(self, user_text: str, reply: str = "", tools: Optional[List[str]] = None,
                    trust_delta: Optional[float] = None, friction_delta: Optional[float] = None,
-                   prediction_error: Optional[float] = None, contradicted: bool = False) -> dict:
+                   prediction_error: Optional[float] = None, contradicted: bool = False,
+                   scope=None, body=None) -> dict:
         """
         One finished turn: the person's message (with whatever feedback it carries about the previous
         reply), what Kaki said, and the tools she used. Feeds the drives, credits the previous episode
@@ -137,53 +169,67 @@ class InnerLife:
         trust_delta / friction_delta: change in the relationship ledger this turn (console agent).
         prediction_error: how surprising the moment was (appraisal or memory), for learning progress.
         contradicted: memory confirmed a contradiction of something it held this turn.
+        scope: the PersonScope of a caller who is not the owner. The drives are Kaki's own and are fed
+            by everyone (aggregate numbers only); the episode, the self-model and the concern for upcoming
+            events are that person's. Words from a caller never enter the global learning-progress topics.
+        body: a per-conversation SimulatedBody; while this turn's rewards are felt they move it instead of
+            Kaki's global body (mood reset per conversation).
         """
         with self._lock:
+            ep = self._ep(scope)
+            self_model = scope.self_model if scope is not None else self.self_model
+            anticipation = scope.anticipation if scope is not None else self.anticipation
             reward = 0.0
-            if self.anticipation is not None:
+            if anticipation is not None:
                 try:
-                    self.anticipation.note_user_turn(user_text)    # "yes I know" settles a concern
+                    anticipation.note_user_turn(user_text)    # "yes I know" settles a concern
                 except Exception as e:
                     print(f"[InnerLife] anticipation failed: {e!r}")
-            if self.drives_enabled:
-                self.drives.tick()
-                kinds = detect_feedback(user_text)
-                for kind in kinds:
-                    reward += self._observe(kind)
-                if contradicted and "correction" in kinds:
-                    # The person corrected Kaki and memory confirmed the contradiction: resolved against her.
-                    reward += self._observe("contradiction_against")
-                if trust_delta:
-                    reward += self._observe("trust_delta", trust_delta)
-                if friction_delta:
-                    reward += self._observe("friction_delta", friction_delta)
-                if prediction_error is not None:
-                    for topic in topics_of(user_text):
-                        reward += self.drives.observe_prediction(topic, prediction_error)
-                self.stats.positive += sum(k in ("thanks", "help_accepted") for k in kinds)
-                self.stats.negative += sum(k in ("correction", "user_frustrated") for k in kinds)
-                if "correction" in kinds:
-                    self.stats.failures += 1
-                elif "help_accepted" in kinds:
-                    self.stats.successes += 1
-            else:
-                kinds = []
+            global_body = self.drives.body
+            if body is not None:
+                self.drives.body = body
+            try:
+                if self.drives_enabled:
+                    self.drives.tick()
+                    kinds = detect_feedback(user_text)
+                    for kind in kinds:
+                        reward += self._observe(kind)
+                    if contradicted and "correction" in kinds:
+                        # The person corrected Kaki and memory confirmed the contradiction: resolved against her.
+                        reward += self._observe("contradiction_against")
+                    if trust_delta:
+                        reward += self._observe("trust_delta", trust_delta)
+                    if friction_delta:
+                        reward += self._observe("friction_delta", friction_delta)
+                    if prediction_error is not None and scope is None:
+                        for topic in topics_of(user_text):
+                            reward += self.drives.observe_prediction(topic, prediction_error)
+                    self.stats.positive += sum(k in ("thanks", "help_accepted") for k in kinds)
+                    self.stats.negative += sum(k in ("correction", "user_frustrated") for k in kinds)
+                    if "correction" in kinds:
+                        self.stats.failures += 1
+                    elif "help_accepted" in kinds:
+                        self.stats.successes += 1
+                else:
+                    kinds = []
+            finally:
+                self.drives.body = global_body
             if trust_delta:
                 self.stats.trust_change += float(trust_delta)
 
-            if self._pending is not None:
-                credited = self.self_model.record(self._pending["kind"], reward + self._pending["reward"],
-                                                  float(trust_delta or 0.0), self.trust_weight)
-                self._log({"type": "episode", "kind": self._pending["kind"], "feedback": kinds,
-                           "evidence": credited})
+            if ep.pending is not None:
+                credited = self_model.record(ep.pending["kind"], reward + ep.pending["reward"],
+                                             float(trust_delta or 0.0), self.trust_weight)
+                self._log({"type": "episode", "kind": ep.pending["kind"], "feedback": kinds,
+                           "evidence": credited, **self._who(scope)})
             # A message that is only a reaction ("thanks, that worked") isn't a new request for help.
             reaction_only = not tools and is_pure_feedback(user_text, kinds)
-            turn, self._turn = self._turn, {"reward": 0.0, "tool_kind": None}
+            turn, ep.turn = ep.turn, {"reward": 0.0, "tool_kind": None}
             if reaction_only:
-                self._pending = None
+                ep.pending = None
             else:
                 kind = classify_help(user_text, tools) if (tools or not turn["tool_kind"]) else turn["tool_kind"]
-                self._pending = {"kind": kind, "reward": turn["reward"], "at": self.clock()}
+                ep.pending = {"kind": kind, "reward": turn["reward"], "at": self.clock()}
 
             flags = constitution.screen_reply(reply) if reply else []
             if reply and is_why_question(user_text) and claims_certainty(reply):
@@ -196,13 +242,20 @@ class InnerLife:
                 self.stats.flagged_replies += int(bool(flags))
             self._sample()
             out = {"feedback": kinds, "reward": reward, "flags": flags,
-                   "help_kind": self._pending["kind"] if self._pending else None}
-            self._log({"type": "turn", **out})
+                   "help_kind": ep.pending["kind"] if ep.pending else None}
+            self._log({"type": "turn", **out, **self._who(scope)})
+            if scope is not None:
+                scope.maybe_save()
             if self.autosave and self.clock() - self._last_save >= self.SAVE_EVERY_S:
                 self.save()
             return out
 
-    def on_tool_result(self, tool: str, ok: bool, pending: bool = False, refused: bool = False):
+    @staticmethod
+    def _who(scope) -> dict:
+        """Developer-log tag for a caller's turn: the hashed-id prefix, never an identifier."""
+        return {"person": scope.person.log_id} if scope is not None else {}
+
+    def on_tool_result(self, tool: str, ok: bool, pending: bool = False, refused: bool = False, scope=None):
         """A tool call finished. Waiting for approval is neither success nor failure; a constitutional
         refusal is logged by the audit, not counted against competence."""
         if pending or refused or not self.drives_enabled:
@@ -212,9 +265,10 @@ class InnerLife:
             self.stats.successes += int(bool(ok))
             self.stats.failures += int(not ok)
             # Belongs to the reply being written now, not to the previous episode awaiting feedback.
-            self._turn["reward"] += r
+            ep = self._ep(scope)
+            ep.turn["reward"] += r
             if tool:
-                self._turn["tool_kind"] = classify_help("", [tool])
+                ep.turn["tool_kind"] = classify_help("", [tool])
             return r
 
     def observe_prediction(self, topic_text: str, error: float) -> float:
@@ -238,7 +292,7 @@ class InnerLife:
             self.drives.meter.record(tokens_in, tokens_out, tts_seconds)
             r = self.drives.usage_changed(before) if self.drives_enabled else 0.0
             if not background:
-                self._turn["reward"] += r
+                self._ep().turn["reward"] += r
             self.stats.sample_overage(self.drives.pressure())
             return r
 
@@ -269,6 +323,14 @@ class InnerLife:
             self._log({"type": "sleep", **report})
             self.save()
             return report
+
+    def refine_person(self, scope) -> Optional[dict]:
+        """Sleep for one caller's model: refine THEIR purpose priorities from THEIR evidence, at the
+        shared (evolved) rate. Their evidence never reaches anyone else's model."""
+        with self._lock:
+            event = scope.self_model.refine(self.purpose_rate)
+        scope.save_self_model()
+        return event
 
     # ------------------------------------------------------------------ persistence and logs
     def _log(self, entry: dict):
