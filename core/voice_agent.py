@@ -116,6 +116,15 @@ def main():
     # background tick and protects pyramid events whose plastic twin has hardened.
     plastic = engine.memory_hook()
     engine.pyramid = graph
+    if plastic is not None:
+        from memory.plastic_memory import ContradictionResolver
+        cfg = engine.settings.memory_config()
+        plastic.body = body                  # its spikes count as surprise; confirmed contradictions spike it
+        plastic.pyramid = graph
+        # Contradiction checks use the same reasoning model as appraisal (the pyramid's resolver prompt).
+        plastic.memory.resolver = ContradictionResolver(pipeline.llm, cfg["resolver_interval_seconds"],
+                                                        cfg["resolver_per_hour"])
+        reconciler.on_merge.append(plastic.pyramid_merged)   # pyramid merges retire stale plastic traces
     
     interaction_count = 0
     
@@ -233,7 +242,8 @@ def main():
             plastic_context, learned = plastic.turn(user_text, affect, emotion_weights, new_id) if plastic else ("", None)
             if learned is not None:
                 print(f"[Plastic memory]: {learned.action} (rate {learned.rate:.2f}, salience {learned.salience:.2f}, "
-                      f"surprise {learned.surprise:.2f})")
+                      f"surprise {learned.surprise:.2f}" + (f", contradiction via {learned.resolved_by}" if learned.softened else "")
+                      + ")")
             
             # 4. Format the new emotional state for the system prompt
             emotional_injection = prompt_formatter.generate_system_injection()
@@ -310,7 +320,12 @@ def main():
             if interaction_count % 5 == 0:
                 print("\n[Background] Running memory consolidation and sleep cycles...")
                 consolidator.run_consolidation()
+                axioms_before = set(graph.levels.get(2, []))
                 consolidator.run_axiom_consolidation()
+                # Reconcile each new axiom with the old ones (merges also retire stale plastic traces).
+                for nid in [n for n in graph.levels.get(2, []) if n not in axioms_before]:
+                    if nid in graph.nodes:
+                        reconciler.evaluate_new_axiom(graph.nodes[nid])
                 
                 # We can also reconcile any new axioms here (simplification: skip explicit reconcile call since consolidator adds them, 
                 # but ideally we evaluate them as they're created)

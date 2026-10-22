@@ -236,9 +236,16 @@ class Engine:
         # Built outside the engine lock: the first build may load the embedding model (seconds).
         with self._memory_build_lock:
             if self._memory_hook is None or self._memory_path != cfg["path"]:
-                from memory.plastic_memory import EmotionGatedMemory, PlasticConfig, PlasticMemory
+                from memory.plastic_memory import (ContradictionResolver, EmotionGatedMemory, PlasticConfig,
+                                                   PlasticMemory)
                 pm = PlasticMemory(cfg["path"], PlasticConfig(capacity=cfg["capacity"]))
-                hook = EmotionGatedMemory(pm, affect=self._affect, appraise=self._appraise if cfg["appraise"] else None)
+                # Contradictions go through the pyramid's LLM check (helper model, read lazily so a
+                # helper chosen later applies); without one, the no-LLM heuristic decides.
+                pm.resolver = ContradictionResolver(self.helper_llm, cfg["resolver_interval_seconds"],
+                                                    cfg["resolver_per_hour"])
+                self._affect()                               # creates the body the hook reports to
+                hook = EmotionGatedMemory(pm, affect=self._affect, appraise=self._appraise if cfg["appraise"] else None,
+                                          body=self._body, pyramid=self.pyramid)
                 with self._lock:
                     self._memory_hook, self._memory_path = hook, cfg["path"]
                 print(f"[Engine] emotion-gated memory: {len(pm)} memories in {cfg['path']}")
