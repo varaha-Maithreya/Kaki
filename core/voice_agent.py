@@ -106,7 +106,9 @@ def main():
     # Initialize the LLM-based Appraiser
     appraiser = AppraisalEngine(pipeline.llm, priorities=lambda: engine.inner_life().self_model.priorities)
     
-    # Initialize long-term relationship memory
+    # Initialize long-term relationship memory. The console is the owner's own microphone: it stays
+    # single-owner (this file name is kept so existing data loads). Other people get their own ledger in
+    # data/people/<person_id>/ through core/people.py, and never touch this one.
     user_id = "default_user"
     ledger = RelationshipLedger(user_id=user_id, llm_client=pipeline.llm)
     chat_history_window = []  # Sliding window of last 20 messages (10 exchanges)

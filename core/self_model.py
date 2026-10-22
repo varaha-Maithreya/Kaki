@@ -66,6 +66,15 @@ def classify_help(user_text: str, tools: Optional[List[str]] = None) -> str:
     return "companionship"
 
 
+class Episode:
+    """What the inner life tracks between turns for ONE person: the last episode of help, awaiting their
+    reaction, and what the reply being written has cost and achieved so far."""
+
+    def __init__(self):
+        self.pending: Optional[dict] = None
+        self.turn: dict = {"reward": 0.0, "tool_kind": None}
+
+
 class SelfModel:
     def __init__(self, min_evidence: int = 6, beta: float = 6.0, clock=time.time):
         self.seed = SEED_PURPOSE

@@ -17,6 +17,7 @@ class SimulatedBody:
     AROUSAL_RETAIN = 0.50  # Fast decay: loses 50% per hour
 
     def __init__(self, state_file="data/affect_state.json"):
+        # state_file=None: a body that lives only in memory (a per-conversation mood, see core/people.py).
         self.state_file = state_file
         self.valence = self.BASE_VALENCE
         self.arousal = self.BASE_AROUSAL
@@ -25,7 +26,7 @@ class SimulatedBody:
         self.load_state()
 
     def load_state(self):
-        if os.path.exists(self.state_file):
+        if self.state_file and os.path.exists(self.state_file):
             try:
                 with open(self.state_file, 'r') as f:
                     data = json.load(f)
@@ -41,7 +42,7 @@ class SimulatedBody:
         Writes state to disk only if changes occurred. 
         Should be called by a background timer or during graceful shutdown.
         """
-        if not self._needs_save and not force:
+        if not self.state_file or (not self._needs_save and not force):
             return
             
         os.makedirs(os.path.dirname(self.state_file), exist_ok=True)

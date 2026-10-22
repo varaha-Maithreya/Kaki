@@ -246,8 +246,11 @@ class PlasticMemory:
     """
 
     def __init__(self, path: Optional[str] = None, config: Optional[PlasticConfig] = None, embedder=None,
-                 clock: Callable[[], float] = time.time, autosave: bool = True):
+                 clock: Callable[[], float] = time.time, autosave: bool = True, owner: str = ""):
         self.path = path
+        # Whose memory this is ("" = the single owner). It is written into the file, and a file that
+        # belongs to somebody else is refused on load, so a copied or misplaced file can't mix people.
+        self.owner = owner
         self.cfg = config or PlasticConfig()
         if embedder is None:
             from memory.embeddings import get_embedder
@@ -827,7 +830,7 @@ class PlasticMemory:
         if not self.path:
             return
         with self._lock:
-            meta = {"version": FILE_VERSION, "fingerprint": self._fingerprint(),
+            meta = {"version": FILE_VERSION, "owner": self.owner, "fingerprint": self._fingerprint(),
                     "last_consolidated": self.last_consolidated, "stats": self.stats,
                     "traces": [asdict(t) for t in self.traces]}
             dim = self.kemb.shape[1] if self.kemb is not None else 0
@@ -858,6 +861,9 @@ class PlasticMemory:
                 kemb, vemb = z["kemb"].astype(np.float32), z["vemb"].astype(np.float32)
         except (OSError, ValueError, KeyError) as e:
             print(f"[PlasticMemory] ignoring unreadable {self.path}: {e}")
+            return
+        if str(meta.get("owner") or "") != self.owner:
+            print(f"[PlasticMemory] {self.path} belongs to a different person; starting empty.")
             return
         names = {f.name for f in fields(Trace)}
         traces = [Trace(**{k: v for k, v in t.items() if k in names}) for t in meta.get("traces", [])]

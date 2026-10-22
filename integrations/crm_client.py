@@ -26,6 +26,7 @@ BRIDGE_ISSUER = "crm-app"
 BRIDGE_AUDIENCE = "crm-agent"
 TURN_DEADLINE_S = 120.0     # a turn quiet for longer than this is treated as dead
 MAX_RECONNECTS = 3
+_RESERVED_CLAIMS = {"iss", "aud", "iat", "nbf", "exp", "sub", "email", "name", "jti"}
 
 
 class CrmAgentError(RuntimeError):
@@ -45,12 +46,49 @@ def _iter_lines(resp) -> Iterator[str]:
         yield line.decode("utf-8", errors="replace")
 
 
+def attributes_claim_name() -> str:
+    """Which JWT claim carries the caller's attributes (default "attributes"). See CrmAgentClient."""
+    return (get_env("CRM_ATTRIBUTES_CLAIM") or "attributes").strip() or "attributes"
+
+
+def clean_attributes(attributes: dict) -> dict:
+    """The eve principal's attributes are a string -> string | string[] map. Keep only that shape, drop
+    empty values, strip control characters and cap lengths, so no value can break the token or the log."""
+    out = {}
+    for key, value in (attributes or {}).items():
+        values = value if isinstance(value, (list, tuple)) else [value]
+        cleaned = ["".join(ch for ch in str(v) if ch.isprintable())[:200] for v in values if v not in (None, "")]
+        cleaned = [v for v in cleaned if v]
+        if not cleaned:
+            continue
+        out[str(key)[:64]] = cleaned[0] if len(cleaned) == 1 else cleaned[:10]
+    return out
+
+
 class CrmAgentClient:
+    """
+    One conversation with the CRM's eve agent, authenticated by the HS256 bridge JWT.
+
+    Identity. `sub`/`email`/`name` are the INTEGRATION principal: who is calling the agent API (for
+    callers, "kaki-bridge", never the caller). The caller is described in `attributes`, sent as a JWT
+    claim. ASSUMPTION (we cannot modify or verify the CRM here): the agent's `repFromCrm` channel
+    verifies the token with eve's verifyJwtHmac and exposes a claim named `attributes` (a map of
+    string -> string | string[]) as the principal's attributes. If your agent reads another claim name,
+    set CRM_ATTRIBUTES_CLAIM. Whether the agent *uses* the attributes is up to the agent: it was
+    built for CRM staff, so see README "Multiple people (customer service)" for what a fork needs.
+    """
+
     def __init__(self, base_url: Optional[str] = None, secret: Optional[str] = None,
-                 user_id: str = "kaki-python", email: str = "kaki@local", name: str = "Kaki"):
+                 user_id: str = "kaki-python", email: str = "kaki@local", name: str = "Kaki",
+                 attributes: Optional[dict] = None, attributes_claim: Optional[str] = None):
         self.base_url = (base_url or get_env("CRM_AGENT_URL", "http://127.0.0.1:2000")).rstrip("/")
         self._secret = secret or require_env("AGENT_BRIDGE_SECRET")
         self._claims = {"sub": user_id, "email": email, "name": name}
+        if attributes:
+            claim = attributes_claim or attributes_claim_name()
+            if claim in _RESERVED_CLAIMS:
+                raise ValueError(f"CRM_ATTRIBUTES_CLAIM can't be the reserved claim '{claim}'")
+            self._claims[claim] = clean_attributes(attributes)
         self.http = requests.Session()
         self.session_id: Optional[str] = None
         self.continuation: Optional[str] = None
