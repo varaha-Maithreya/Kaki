@@ -68,6 +68,8 @@ from typing import Callable, Dict, List, Optional
 
 import numpy as np
 
+from emotion.anticipation import HOLD_GRACE_H, is_upcoming, urgency
+
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 FILE_VERSION = 1
 MAX_TEXT = 500           # characters kept per trace (and per attached reply)
@@ -118,6 +120,10 @@ class PlasticConfig:
     sleep_depress: float = 0.5      # superseded traces lose this fraction per sleep
     capacity: int = 2000
 
+    # Goal relevance and upcoming events (emotion/anticipation.py)
+    commitment_hold: float = 5.0        # retention multiplier (x relevance) for a relevant, not-yet-passed event
+    commitment_decay_hold: float = 20.0  # divides the decay rate (x relevance) the same way, until it has passed
+
     # Ablation switches (the benchmark turns these off for its flat baseline)
     emotion_gating: bool = True     # affect and surprise modulate learning
     hardening: bool = True          # viscosity exists (hardening, softening, slow decay)
@@ -146,6 +152,12 @@ class Trace:
     pyramid_id: str = ""
     reply: str = ""
     summary: str = ""               # the resolved history when this trace replaced another ("used to X, now Y")
+    goal_relevance: float = 0.0     # how much this matters to the person's goals and wellbeing (0 = chit-chat)
+    event_time: float = 0.0         # epoch seconds of the future event it refers to (0 = none)
+    mentions: int = 0               # times Kaki was invited to bring it up unprompted (emotion/anticipation.py)
+    last_mention: float = 0.0
+    acked: float = 0.0              # when the person last acknowledged it ("yes I know")
+    silenced: bool = False          # the person asked not to be reminded
 
 
 @dataclass
@@ -165,6 +177,8 @@ class Recall:
     key: str = ""
     strength: float = 0.0           # the trace's mean weight, independent of this query
     summary: str = ""
+    goal_relevance: float = 0.0
+    event_time: float = 0.0
 
 
 @dataclass
@@ -300,13 +314,36 @@ class PlasticMemory:
         return 1.0 + self.cfg.arousal_gain * max(0.0, float(arousal)) \
             + self.cfg.surprise_gain * min(1.0, max(0.0, float(surprise)))
 
-    def salience(self, valence: float, prediction_error: float = 0.0) -> float:
-        """The modulator: strong positive or negative valence, OR a strong prediction error (appraised
-        surprise, a body spike, a confirmed contradiction) -> ~1; neutral and unsurprising -> the floor."""
+    def salience(self, valence: float, prediction_error: float = 0.0, goal_relevance: float = 0.0,
+                 event_time: Optional[float] = None, now: Optional[float] = None) -> float:
+        """The modulator: max(emotional salience, prediction-error salience, goal_relevance x urgency).
+        Strong positive or negative valence, OR a strong prediction error (appraised surprise, a body
+        spike, a confirmed contradiction) -> ~1; neutral and unsurprising -> the floor. A relevant event
+        that is close (urgency near 1) is as salient as a strong feeling, whatever its tone."""
         if not self.cfg.emotion_gating:
             return 1.0
         f = self.cfg.salience_floor
-        return f + (1.0 - f) * min(1.0, max(abs(float(valence)), _clip01(prediction_error)))
+        emotional = f + (1.0 - f) * min(1.0, max(abs(float(valence)), _clip01(prediction_error)))
+        if goal_relevance and event_time:
+            now = self.clock() if now is None else now
+            return max(emotional, _clip01(goal_relevance) * urgency(event_time, now))
+        return emotional
+
+    def current_salience(self, tr: "Trace", now: Optional[float] = None) -> float:
+        """A stored trace's salience right now: the part fixed at write time (emotion, prediction error)
+        or its goal_relevance x urgency at this moment, whichever is larger. Urgency moves with the clock."""
+        if not self.cfg.emotion_gating or not (tr.goal_relevance and tr.event_time):
+            return tr.salience
+        now = self.clock() if now is None else now
+        return max(tr.salience, _clip01(tr.goal_relevance) * urgency(tr.event_time, now))
+
+    def upcoming(self, now: Optional[float] = None, horizon_h: float = 24 * 14) -> List["Trace"]:
+        """Live traces about relevant future events (not yet over), soonest first."""
+        with self._lock:
+            now = self.clock() if now is None else now
+            out = [t for t in self.traces if t.event_time and t.goal_relevance > 0 and not t.superseded_by
+                   and is_upcoming(t.event_time, now) and t.event_time - now <= horizon_h * 3600]
+            return sorted(out, key=lambda t: t.event_time)
 
     def learning_rate(self, viscosity: float, arousal: float = 0.0, surprise: float = 0.0) -> float:
         """Effective rate: viscosity resists change; arousal and surprise raise the rate and soften
@@ -331,7 +368,8 @@ class PlasticMemory:
             if hours <= 0:
                 continue
             nu = tr.viscosity if c.hardening else 0.0
-            self.W[i] *= math.exp(-c.decay_per_hour * hours / (1.0 + c.hardness * nu))
+            hold = c.commitment_decay_hold * tr.goal_relevance if (tr.event_time and is_upcoming(tr.event_time, now)) else 0.0
+            self.W[i] *= math.exp(-c.decay_per_hour * hours / (1.0 + c.hardness * nu + hold))
             tr.last_decay = now
         weak = self.W.mean(axis=1) < c.min_weight
         if weak.any():
@@ -343,19 +381,25 @@ class PlasticMemory:
         self.codes, self.W = self.codes[keep], self.W[keep]
         self.kemb, self.vemb = self.kemb[keep], self.vemb[keep]
 
-    def _retention(self) -> np.ndarray:
-        """How much each trace deserves to stay: strength x (1 + viscosity) x (0.5 + salience)."""
+    def _retention(self, now: Optional[float] = None) -> np.ndarray:
+        """How much each trace deserves to stay: strength x (1 + viscosity) x (0.5 + CURRENT salience),
+        and x (1 + hold x relevance) while a relevant event is still ahead, so an upcoming commitment is
+        not pushed out by chit-chat."""
+        now = self.clock() if now is None else now
         strength = self.W.mean(axis=1)
         nu = np.array([t.viscosity for t in self.traces], dtype=np.float32) if self.cfg.hardening else 0.0
-        sal = np.array([t.salience for t in self.traces], dtype=np.float32)
+        sal = np.array([self.current_salience(t, now) for t in self.traces], dtype=np.float32)
         sup = np.array([0.5 if t.superseded_by else 1.0 for t in self.traces], dtype=np.float32)
-        return strength * (1.0 + nu) * (0.5 + sal) * sup
+        hold = np.array([1.0 + self.cfg.commitment_hold * t.goal_relevance
+                         if (t.event_time and not t.superseded_by and is_upcoming(t.event_time, now)) else 1.0
+                         for t in self.traces], dtype=np.float32)
+        return strength * (1.0 + nu) * (0.5 + sal) * sup * hold
 
-    def _enforce_capacity(self, protect: Optional[str] = None):
+    def _enforce_capacity(self, protect: Optional[str] = None, now: Optional[float] = None):
         over = len(self.traces) - self.cfg.capacity
         if over <= 0:
             return
-        score = self._retention()
+        score = self._retention(now)
         if protect is not None:
             score[[i for i, t in enumerate(self.traces) if t.id == protect]] = np.inf
         drop = np.argsort(score, kind="stable")[:over]
@@ -373,7 +417,8 @@ class PlasticMemory:
 
     def write(self, text: str, valence: float = 0.0, arousal: float = 0.0, surprise: Optional[float] = None,
               key: Optional[str] = None, source: str = "user", pyramid_id: str = "", reinforce: bool = True,
-              resolve: bool = True, now: Optional[float] = None) -> Optional[WriteResult]:
+              resolve: bool = True, now: Optional[float] = None, goal_relevance: float = 0.0,
+              event_time: Optional[float] = None) -> Optional[WriteResult]:
         """
         Learn one moment. `key` (optional) is what it's about, when that differs from the content (keyed
         facts: key "Ravi's flat number", text "4B"); otherwise the text is its own key.
@@ -387,6 +432,11 @@ class PlasticMemory:
         pre-filter), the pair is judged: by `self.resolver` (the pyramid's LLM contradiction check,
         rate-limited) when set, otherwise by a no-LLM heuristic. "same" reinforces the old trace;
         "contradiction" softens and supersedes it and stores the update with prediction-error salience.
+
+        `goal_relevance` (0..1) and `event_time` (epoch seconds of a future event) come from appraisal and
+        make a flat-toned commitment important: it is encoded with strength proportional to its relevance,
+        its salience is goal_relevance x urgency(now) (recomputed as time passes), and it is shielded from
+        decay and eviction until the event has passed.
         """
         text = " ".join(str(text or "").split())[:MAX_TEXT]
         if not text:
@@ -400,7 +450,8 @@ class PlasticMemory:
             code = self.encode(kv)
             m = self._match(code, vv, bool(key))
             if reinforce and m["restated"] is not None:
-                return self._reinforce(m["restated"], m, valence, arousal, surprise, now, verdict="restated")
+                return self._reinforce(m["restated"], m, valence, arousal, surprise, now, verdict="restated",
+                                       goal=(goal_relevance, event_time))
             candidate = m["candidate"]
             old_desc = self._describe_for_judge(candidate) if candidate is not None else ""
             cand_id = self.traces[candidate].id if candidate is not None else ""
@@ -420,9 +471,10 @@ class PlasticMemory:
             idx = {t.id: i for i, t in enumerate(self.traces)}
             candidate = idx.get(cand_id) if cand_id else m["candidate"]
             if reinforce and m["restated"] is not None:
-                return self._reinforce(m["restated"], m, valence, arousal, surprise, now, verdict="restated")
+                return self._reinforce(m["restated"], m, valence, arousal, surprise, now, verdict="restated",
+                                       goal=(goal_relevance, event_time))
             return self._commit(text, key, code, kv, vv, m, candidate, verdict, valence, arousal, surprise,
-                                source, pyramid_id, reinforce, now)
+                                source, pyramid_id, reinforce, now, goal=(goal_relevance, event_time))
 
     def _match(self, code, vv, keyed: bool) -> dict:
         """Overlap with every trace; the exact restatement (if any) and the best live candidate."""
@@ -442,15 +494,19 @@ class PlasticMemory:
         return f"{tr.key}: {tr.text}" if tr.key else tr.text
 
     def _reinforce(self, i: int, m: dict, valence, arousal, surprise, now, verdict: str,
-                   resolved_by: str = "") -> WriteResult:
+                   resolved_by: str = "", goal=(0.0, None)) -> WriteResult:
         """A restatement of something already stored: strengthen and harden that trace."""
         c = self.cfg
         tr = self.traces[i]
         pe = _clip01(surprise) if surprise is not None else 0.0
         gain_s = pe if surprise is not None else m["novelty"]
         sal = self.salience(valence, pe)
+        rel, when = goal
+        if rel and when:
+            tr.goal_relevance, tr.event_time = max(tr.goal_relevance, _clip01(rel)), float(when)
+        enc = max(sal, tr.goal_relevance) if (tr.goal_relevance and tr.event_time and self.cfg.emotion_gating) else sal
         rate = self.learning_rate(tr.viscosity, arousal, gain_s)
-        self.W[i] += min(1.0, rate * sal) * (1.0 - self.W[i])          # pre=1, post=1, x modulator
+        self.W[i] += min(1.0, rate * enc) * (1.0 - self.W[i])          # pre=1, post=1, x modulator
         tr.uses += 1
         tr.last_used = now
         self._harden(tr, c.harden_on_use * float(m["ov"][i]))
@@ -469,7 +525,7 @@ class PlasticMemory:
         return "contradiction" if disagree and signal >= self.cfg.conflict_surprise else "unrelated"
 
     def _commit(self, text, key, code, kv, vv, m, candidate, verdict, valence, arousal, surprise,
-                source, pyramid_id, reinforce, now) -> WriteResult:
+                source, pyramid_id, reinforce, now, goal=(0.0, None)) -> WriteResult:
         c = self.cfg
         pe = _clip01(surprise) if surprise is not None else None
         resolved_by, merged = "", ""
@@ -490,7 +546,7 @@ class PlasticMemory:
                 verdict = "contradiction"
         if verdict == "same" and reinforce and candidate is not None:
             return self._reinforce(candidate, m, valence, arousal, surprise, now, verdict="same",
-                                   resolved_by=resolved_by)
+                                   resolved_by=resolved_by, goal=goal)
 
         severity = 0.0
         if targets:
@@ -519,15 +575,23 @@ class PlasticMemory:
             softened.append(tr.id)
 
         sal_new = max(self.salience(valence, pe_total), inherited)
+        rel, when = goal
+        rel = _clip01(rel) if (when and rel) else 0.0
+        when = float(when) if rel else 0.0
+        # Encoding strength: a relevant future event is learned as firmly as its relevance says it matters.
+        # (The trace's stored salience stays emotional; its goal part is recomputed from the clock.)
+        enc = max(sal_new, rel) if (rel and c.emotion_gating) else sal_new
         rate = self.learning_rate(0.0, arousal, gain_s)
-        w0 = min(1.0, rate * sal_new)
+        w0 = min(1.0, rate * enc)
         tr = Trace(id=new_id, text=text, key=key, source=source, valence=float(valence), arousal=float(arousal),
                    surprise=gain_s, salience=sal_new, created=now, last_used=now, last_decay=now,
-                   pyramid_id=pyramid_id or "", summary=merged[:MAX_TEXT] if softened else "")
+                   pyramid_id=pyramid_id or "", summary=merged[:MAX_TEXT] if softened else "",
+                   goal_relevance=rel, event_time=when)
         self._append(tr, code, np.full(c.k, w0, dtype=np.float32), kv, vv)
-        self._enforce_capacity(protect=new_id)
+        self._enforce_capacity(protect=new_id, now=now)
         self._save_if_auto()
-        return WriteResult(new_id, "rewrote" if softened else "new", m["novelty"], gain_s, rate, sal_new, softened,
+        return WriteResult(new_id, "rewrote" if softened else "new", m["novelty"], gain_s, rate,
+                           max(sal_new, self.current_salience(tr, now)), softened,
                            prediction_error=severity, verdict=verdict or "", resolved_by=resolved_by, merged=merged)
 
     def supersede_matching(self, old_text: str, new_text: str, summary: str = "", severity: Optional[float] = None,
@@ -626,7 +690,7 @@ class PlasticMemory:
                     self._harden(tr, self.cfg.harden_on_use * float(ov[i]))
                 out.append(Recall(tr.id, tr.text, float(score[i]), float(ov[i]), tr.valence, tr.arousal,
                                   tr.viscosity, bool(tr.superseded_by), tr.source, tr.reply, tr.key,
-                                  float(self.W[i].mean()), tr.summary))
+                                  float(self.W[i].mean()), tr.summary, tr.goal_relevance, tr.event_time))
             if reinforce and out:
                 self._save_if_auto()
             return out
@@ -678,7 +742,7 @@ class PlasticMemory:
                 age_bonus = 0.2 if tr.replays > 0 else 0.0
                 useful = min(1.0, tr.uses / 3.0)
                 before_nu = tr.viscosity
-                self._harden(tr, c.harden_on_sleep * (tr.salience + useful + age_bonus))
+                self._harden(tr, c.harden_on_sleep * (self.current_salience(tr, now) + useful + age_bonus))
                 tr.replays += 1
                 hardened += int(tr.viscosity > before_nu)
 
@@ -692,7 +756,7 @@ class PlasticMemory:
                         protected += 1
 
             self._decay(now)                       # drop anything the sleep pushed under the floor
-            self._enforce_capacity()
+            self._enforce_capacity(now=now)
             self.last_consolidated = now
             self.save()
             return {"replayed": len(recent), "merged": merged, "hardened": hardened, "protected": protected,
@@ -986,7 +1050,11 @@ class EmotionGatedMemory:
 
     def observe(self, text: str, reply: Optional[str] = None, affect: Optional[dict] = None,
                 emotions: Optional[dict] = None, surprise: Optional[float] = None, pyramid_id: str = "",
-                source: str = "user") -> Optional[WriteResult]:
+                source: str = "user", goal_relevance: Optional[float] = None,
+                event_time: Optional[float] = None) -> Optional[WriteResult]:
+        """goal_relevance / event_time: the appraisal's dimensions (emotion/appraisal_engine.py). When the
+        caller has none (a path without an LLM appraisal), the cheap fallback finds a future time in the
+        text and gives it the default relevance, so commitments are noticed on every path."""
         try:
             since, self._last_observe = self._last_observe, time.time()
             if emotions is None and self.appraise is not None:
@@ -1003,9 +1071,14 @@ class EmotionGatedMemory:
                     surprise = max(surprise_signal(emotions, 0.0), spike)
                 elif spike > 0:
                     surprise = spike
+            if goal_relevance is None and event_time is None:
+                from emotion.appraisal_engine import fallback_appraisal
+                ap = fallback_appraisal(text, self.memory.clock())
+                goal_relevance, event_time = ap.goal_relevance, ap.event_epoch
             res = self.memory.write(text, valence=float(affect.get("valence", 0.0)),
                                     arousal=float(affect.get("arousal", 0.0)), surprise=surprise,
-                                    source=source, pyramid_id=pyramid_id)
+                                    source=source, pyramid_id=pyramid_id,
+                                    goal_relevance=float(goal_relevance or 0.0), event_time=event_time)
             if res is None:
                 return None
             if reply:
@@ -1046,11 +1119,12 @@ class EmotionGatedMemory:
             return []
 
     def turn(self, text: str, affect: Optional[dict] = None, emotions: Optional[dict] = None,
-             pyramid_id: str = ""):
+             pyramid_id: str = "", goal_relevance: Optional[float] = None, event_time: Optional[float] = None):
         """One conversation turn, after appraisal: recall first (so the new moment doesn't just find
         itself), then learn it. -> (prompt block, WriteResult or None)."""
         recall = self.context(text)
-        return recall, self.observe(text, affect=affect, emotions=emotions, pyramid_id=pyramid_id)
+        return recall, self.observe(text, affect=affect, emotions=emotions, pyramid_id=pyramid_id,
+                                    goal_relevance=goal_relevance, event_time=event_time)
 
     def observe_later(self, *args, **kwargs):
         """observe() off the caller's thread (the web pipeline calls this from its event loop)."""

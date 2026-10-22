@@ -2,9 +2,9 @@ import time
 import math
 import json
 import uuid
-import random
 from typing import Callable, Dict, List, Optional, Set
 
+from core.genetics import BoundedChromosome, evolve
 from memory.embeddings import embed
 
 
@@ -465,32 +465,35 @@ class MemoryArchiver:
             node.synapse_weights = None
 
 
-class DreamChromosome:
+class DreamChromosome(BoundedChromosome):
     """
     A single 'Perspective' or 'Dream State' generated during REM sleep.
     It represents a set of multidimensional weights used to view memories.
+    Weights: [semantic, joy, sadness, fear, anger, affection, entities], each in [0, 1]. The GA
+    mechanics (mutation, crossover, the generational loop) live in core/genetics.py and are shared
+    with the evolution of Kaki's drive parameters (emotion/drive_evolution.py).
     """
-    def __init__(self, weights: List[float] = None):
-        # Weights: [semantic, joy, sadness, fear, anger, affection, entities]
-        if weights:
-            self.weights = weights
-        else:
-            # Initialize with random neurological noise (0.0 to 1.0)
-            self.weights = [random.uniform(0.0, 1.0) for _ in range(7)]
-            
-    def mutate(self, mutation_rate=0.15):
-        """Simulates random REM spikes by wildly altering certain weights."""
-        for i in range(len(self.weights)):
-            if random.random() < mutation_rate:
-                self.weights[i] = random.uniform(0.0, 1.0)
+    N_WEIGHTS = 7
 
-    def crossover(self, other_chromosome) -> 'DreamChromosome':
+    def __init__(self, weights: List[float] = None, rng=None):
+        # No weights: random neurological noise (0.0 to 1.0)
+        super().__init__(weights, bounds=[(0.0, 1.0)] * self.N_WEIGHTS, rng=rng)
+
+    @property
+    def weights(self) -> List[float]:
+        return self.genes
+
+    @weights.setter
+    def weights(self, value: List[float]):
+        self.genes = list(value)
+
+    def mutate(self, mutation_rate=0.15, sigma=None):
+        """Simulates random REM spikes by wildly altering certain weights."""
+        super().mutate(mutation_rate, sigma=sigma)
+
+    def crossover(self, other_chromosome, jitter: float = 0.1) -> 'DreamChromosome':
         """Combines two successful dream states."""
-        child_weights = []
-        for w1, w2 in zip(self.weights, other_chromosome.weights):
-            inherited = w1 if random.random() > 0.5 else w2
-            child_weights.append(max(0.0, min(1.0, inherited + random.uniform(-0.1, 0.1))))
-        return DreamChromosome(child_weights)
+        return super().crossover(other_chromosome, jitter=jitter)
 
 class GeneticDreamEngine:
     def __init__(self, graph, pop_size=20, generations=15):
@@ -546,28 +549,9 @@ class GeneticDreamEngine:
                 archived_node = self.graph.nodes[archived_id]
                 
                 population = [DreamChromosome() for _ in range(self.pop_size)]
-                
-                for generation in range(self.generations):
-                    scored = [(self._fitness(active_node, archived_node, chrom), chrom) for chrom in population]
-                    scored.sort(key=lambda x: x[0], reverse=True)
-                    
-                    best_fitness, best_chrom = scored[0]
-                    if best_fitness > 0.85: 
-                        break
-                        
-                    survivors = [chrom for score, chrom in scored[:int(self.pop_size * 0.3)]]
-                    
-                    next_gen = survivors[:]
-                    while len(next_gen) < self.pop_size:
-                        p1 = random.choice(survivors)
-                        p2 = random.choice(survivors)
-                        child = p1.crossover(p2)
-                        child.mutate()
-                        next_gen.append(child)
-                        
-                    population = next_gen
-
-                final_best_fitness, final_best_chrom = scored[0]
+                final_best_fitness, final_best_chrom = evolve(
+                    population, lambda c: self._fitness(active_node, archived_node, c),
+                    self.generations, survivor_frac=0.3, stop_at=0.85)
                 
                 if final_best_fitness > 0.80:
                     self._forge_synapse(active_node, archived_node, final_best_chrom)

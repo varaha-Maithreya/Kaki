@@ -13,6 +13,7 @@ joins them. Everything the GUI changes goes through here, live, without restarti
     engine.approve(pending_id)                       # run an action the person approved in the app
     engine.memory_hook()                             # emotion-gated memory (None when turned off)
     engine.maybe_consolidate()                       # let that memory sleep, if Kaki has been idle long enough
+    engine.inner_life()                              # constitution, drives, purpose (core/inner_life.py)
 
 Loading the local voice model takes a while, so it happens on a background thread: the server (and
 the GUI) are up instantly, and the status endpoint reports progress.
@@ -22,6 +23,7 @@ import os
 import threading
 import time
 from collections import deque
+from datetime import datetime
 from typing import Callable, Optional
 
 from core.llm import PROVIDERS, ChatLLM, LLMError
@@ -66,6 +68,9 @@ class Engine:
         self._sleep_lock = threading.Lock()
         self._memory_build_lock = threading.Lock()
         self.pyramid = None                   # the console agent's MemoryGraph, when it runs
+        self._inner = None                    # InnerLife: drives, purpose, evolution (built on first use)
+        self._inner_lock = threading.Lock()
+        self._inner_sleep_lock = threading.Lock()
 
     # ------------------------------------------------------------------ pipeline
     @property
@@ -87,6 +92,8 @@ class Engine:
         return self.busy_count > 0
 
     def start(self):
+        from core import constitution
+        constitution.verify()                 # refuse to run with a modified constitution
         with self._lock:
             if self._started:
                 return
@@ -100,20 +107,40 @@ class Engine:
             self.voice_state = {"state": "waiting", "detail": "Finish setup to choose where the voice runs.", "hint": ""}
 
     def shutdown(self):
-        """Stop background work (reminder checks, MCP server processes). Safe to call more than once."""
-        if self._scheduler is not None:
-            self._scheduler.stop()
-        hook = self._memory_hook
-        if hook is not None:
-            try:
+        """
+        Stop background work (reminder checks, MCP server processes) and save state. Safe to call more
+        than once. Unconditional (core/constitution.py): every step runs even if an earlier one fails,
+        and nothing in Kaki (drives, memory, the model) is asked or can delay it.
+        """
+        from core.constitution import unconditional_shutdown
+
+        def stop_scheduler():
+            if self._scheduler is not None:
+                self._scheduler.stop()
+
+        def save_memory():
+            hook = self._memory_hook
+            if hook is not None:
                 hook.flush()
                 hook.memory.save()
-            except Exception as e:
-                print(f"[Engine] saving memory failed: {e!r}")
-        with self._lock:
-            mcp, self._mcp = self._mcp, None
-        if mcp is not None:
-            mcp.close(self.tools)
+
+        def save_inner():
+            inner = self._inner
+            if inner is not None:
+                inner.shutdown()
+
+        def close_mcp():
+            with self._lock:
+                mcp, self._mcp = self._mcp, None
+            if mcp is not None:
+                mcp.close(self.tools)
+
+        def stop_metering():
+            from core.llm import remove_usage_listener
+            remove_usage_listener(self._on_llm_usage)
+
+        return unconditional_shutdown([("scheduler", stop_scheduler), ("memory", save_memory),
+                                       ("inner life", save_inner), ("mcp", close_mcp), ("metering", stop_metering)])
 
     # ------------------------------------------------------------------ settings
     def apply(self, patch: dict) -> dict:
@@ -141,7 +168,8 @@ class Engine:
         try:
             if not pid:
                 raise LLMError("Choose a brain for Kaki.", "Open Settings > Brain and pick a provider.")
-            brain = build_brain(self.settings, self._system_prompt, toolbox=self.toolbox, memory=self.memory_hook)
+            brain = build_brain(self.settings, self._system_prompt, toolbox=self.toolbox, memory=self.memory_hook,
+                                inner=self.inner_life)
         except LLMError as e:
             err = (str(e), e.hint)
         except RuntimeError as e:        # CrmBrain without its bridge secret
@@ -192,6 +220,7 @@ class Engine:
             print(f"[Engine] tools failed to load: {e!r}")
             registry, mcp = ToolRegistry(), None
         self.approvals.auto_approve = list(cfg.get("auto_approve") or [])
+        registry.listeners.append(self._on_tool_result)      # tool outcomes feed Kaki's competence
         with self._lock:
             old_mcp, self._mcp = self._mcp, mcp
             self.tools = registry
@@ -305,6 +334,117 @@ class Engine:
 
     def _background_tick(self):
         self.maybe_consolidate()
+        self.maybe_sleep_inner()
+        self.maybe_anticipate()
+
+    CALENDAR_SYNC_S = 1800.0
+
+    def maybe_anticipate(self, now: Optional[float] = None) -> Optional[dict]:
+        """Each tick: bring calendar events into memory through the same appraisal path (every 30
+        minutes), then let the upcoming, relevant traces raise the body's arousal and Kaki's felt concern."""
+        inner = self._inner
+        if inner is None or inner.anticipation is None:
+            return None
+        now = time.time() if now is None else now
+        if now - getattr(self, "_calendar_synced", 0.0) >= self.CALENDAR_SYNC_S:
+            self._calendar_synced = now
+            try:
+                self.sync_calendar(now)
+            except Exception as e:
+                print(f"[Engine] calendar sync failed: {e!r}")
+        return inner.anticipation.update(now)
+
+    def sync_calendar(self, now: Optional[float] = None) -> int:
+        """Calendar events (tools/calendar_caldav.py, when configured) are appraised and remembered like
+        anything the person says: same relevance rule, same urgency, same protection. -> events ingested."""
+        tool = self.tools.get("calendar_list_events") if self.tools else None
+        hook = self.memory_hook()
+        if tool is None or hook is None:
+            return 0
+        from emotion.appraisal_engine import AppraisalEngine
+        from emotion.anticipation import parse_event_time
+        now = time.time() if now is None else now
+        events = tool.handler({"days": 14})
+        if not isinstance(events, list):
+            return 0
+        appraiser = AppraisalEngine(None)
+        count = 0
+        for ev in events:
+            summary, start = str(ev.get("summary") or "").strip(), ev.get("start")
+            if not summary or not start:
+                continue
+            try:
+                ts = datetime.fromisoformat(str(start).replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                ts = parse_event_time(str(start), now)
+            if ts is None or ts < now:
+                continue
+            ap = appraiser.appraise(summary, now=now, event_time=ts)
+            text = f"Calendar: {summary} on {datetime.fromtimestamp(ts).strftime('%A %d %B at %H:%M')}"
+            hook.memory.write(text, source="calendar", key=f"calendar {summary} {datetime.fromtimestamp(ts).date()}",
+                              goal_relevance=ap.goal_relevance, event_time=ap.event_epoch, resolve=False, now=now)
+            count += 1
+        return count
+
+    # ------------------------------------------------------------------ inner life (drives, purpose)
+    def inner_life(self):
+        """The shared InnerLife (core/inner_life.py), built on first use. The constitution inside it
+        always applies; KAKI_DRIVES=0 only switches the drives' urges and rewards off."""
+        with self._lock:
+            if self._inner is not None:
+                return self._inner
+        with self._inner_lock:
+            if self._inner is None:
+                from core.inner_life import InnerLife
+                from core.llm import add_usage_listener
+                from core.personas import FACTORY_KAKI
+                from emotion.drive_evolution import seed_from_traits
+                cfg = self.settings.inner_life_config()
+                self._affect()                               # creates the body the drives report to
+                from emotion.anticipation import Anticipation
+                anticipation = Anticipation(lambda: (self.memory_hook() or None), body=self._body)
+                inner = InnerLife(cfg["path"], body=self._body, budget=self.settings.budget_config,
+                                  memory=self.memory_hook, drives_enabled=cfg["drives"], anticipation=anticipation,
+                                  seed_params=seed_from_traits(FACTORY_KAKI["traits"]), population=cfg["population"])
+                add_usage_listener(self._on_llm_usage)
+                with self._lock:
+                    self._inner = inner
+                print(f"[Engine] inner life: drives {'on' if cfg['drives'] else 'off'}, "
+                      f"budget {'set' if self.settings.budget_config().active else 'not set'}")
+            return self._inner
+
+    def _on_llm_usage(self, cfg, tokens_in: float, tokens_out: float, estimated: bool):
+        inner = self._inner
+        if inner is not None:
+            inner.record_usage(tokens_in, tokens_out)
+
+    def _on_tool_result(self, name: str, result):
+        inner = self._inner
+        if inner is None or result.denied:          # declined by the person or refused by the constitution
+            return
+        inner.on_tool_result(name, result.ok, pending=bool(result.pending_id))
+
+    def maybe_sleep_inner(self, now: Optional[float] = None) -> Optional[dict]:
+        """The slow timescale: purpose refinement and one evolution step, at most every sleep_hours,
+        only after a quiet spell and never while a reply is streaming."""
+        inner = self._inner
+        if inner is None:
+            return None
+        from memory.plastic_memory import SleepGate
+        cfg = self.settings.inner_life_config()
+        now = time.time() if now is None else now
+        if not SleepGate(cfg["sleep_hours"] * 3600, cfg["idle_seconds"]).due(now, inner.last_sleep,
+                                                                               self._last_activity, self.busy):
+            return None
+        if not self._inner_sleep_lock.acquire(blocking=False):
+            return None
+        try:
+            report = inner.sleep(now)
+        finally:
+            self._inner_sleep_lock.release()
+        print(f"[InnerLife] slept: purpose {'refined' if report.get('purpose') else 'unchanged'}, "
+              f"evolution {'stepped' if report.get('evolution') else 'waiting for more evidence'}")
+        return report
 
     # ------------------------------------------------------------------ reminders / notifications
     def _start_reminders(self):

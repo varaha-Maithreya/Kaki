@@ -10,6 +10,8 @@ tool calling. CrmBrain hands the whole turn to the CRM eve agent, which owns per
 
 LLMBrain can also take an emotion-gated memory hook (memory/plastic_memory.py): moments that stuck
 are recalled into the system prompt before each reply, and each user turn is learned after it.
+And an inner life (core/inner_life.py): the constitution, felt urges and purpose go into the system
+prompt (words only, never numbers), and each finished turn feeds Kaki's drives.
 """
 
 import threading
@@ -51,14 +53,17 @@ clips, start that reply with [long]. Use it deliberately -- most replies should 
 class LLMBrain:
     kind = "llm"
 
-    def __init__(self, cfg: LLMConfig, system_prompt: Optional[str] = None, toolbox=None, memory=None):
+    def __init__(self, cfg: LLMConfig, system_prompt: Optional[str] = None, toolbox=None, memory=None, inner=None):
         """toolbox: optional callable -> (ToolRegistry, ApprovalGate), read on every turn.
-        memory: optional callable -> EmotionGatedMemory or None (None = feature off), read on every turn."""
+        memory: optional callable -> EmotionGatedMemory or None (None = feature off), read on every turn.
+        inner: optional callable -> InnerLife. Without one, the constitution is still added to the prompt."""
         cfg.check()
         self.cfg = cfg
         self.system_prompt = system_prompt or DEFAULT_SYSTEM_PROMPT
         self.toolbox = toolbox
         self.memory = memory
+        self.inner = inner
+        self._turn_tools: dict = {}
         self._sessions: "OrderedDict[str, list]" = OrderedDict()
         self._lock = threading.Lock()
 
@@ -77,13 +82,37 @@ class LLMBrain:
         recall = hook.context(user_text) if hook is not None else ""
         if recall:
             system = f"{system}\n\n{recall}"
+        system = f"{system}\n\n{self._inner_block(user_text)}"
         messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": user_text}]
         from core.agent import stream_with_tools
         registry, gate = self.toolbox() if self.toolbox else (None, None)
+        if len(self._turn_tools) > MAX_SESSIONS:
+            self._turn_tools.clear()
+        used = self._turn_tools[session_id] = []
         chunker = SentenceChunker()
-        for delta in stream_with_tools(self.cfg, messages, registry, gate, cancel=cancel):
+        for delta in stream_with_tools(self.cfg, messages, registry, gate, cancel=cancel,
+                                       on_result=lambda call, result: used.append(call.name)):
             yield from chunker.push(delta)
         yield from chunker.flush()
+
+    def _inner(self):
+        if self.inner is None:
+            return None
+        try:
+            return self.inner()
+        except Exception as e:
+            print(f"[Brain] inner life unavailable: {e!r}")
+            return None
+
+    def _inner_block(self, user_text: str) -> str:
+        inner = self._inner()
+        if inner is not None:
+            try:
+                return inner.prompt_block(user_text)
+            except Exception as e:
+                print(f"[Brain] inner life prompt failed: {e!r}")
+        from core.constitution import prompt_block
+        return prompt_block()
 
     def remember(self, session_id, user_text, spoken):
         with self._lock:
@@ -97,8 +126,26 @@ class LLMBrain:
             while len(self._sessions) > MAX_SESSIONS:
                 self._sessions.popitem(last=False)
         hook = self._memory_hook()
+        tools = self._turn_tools.pop(session_id, [])
+        inner = self._inner()
         if hook is not None and (user_text or "").strip():
-            hook.observe_later(user_text, reply=said)      # off the event loop: embedding + save
+            fut = hook.observe_later(user_text, reply=said)      # off the event loop: embedding + save
+            if inner is not None and fut is not None:
+                # How surprising the moment was to memory = how wrong Kaki's expectations were on the
+                # topic; its trend over time is curiosity's learning progress.
+                def learned(f, text=user_text):
+                    try:
+                        res = f.result()
+                        if res is not None:
+                            inner.observe_prediction(text, res.surprise)
+                    except Exception as e:
+                        print(f"[Brain] learning progress failed: {e!r}")
+                fut.add_done_callback(learned)
+        if inner is not None and (user_text or "").strip():
+            try:
+                inner.after_turn(user_text, said, tools=tools)
+            except Exception as e:
+                print(f"[Brain] inner life update failed: {e!r}")
 
     def _memory_hook(self):
         if self.memory is None:
@@ -152,7 +199,11 @@ class CrmBrain:
                     self._fresh.discard(old)
             else:
                 self._clients.move_to_end(session_id)
-            brief = self._brief if session_id in self._fresh else None
+            brief = None
+            if session_id in self._fresh:
+                # The constitution travels with every new agent session, before any persona brief.
+                from core.constitution import prompt_block
+                brief = prompt_block() + (f"\n\n{self._brief}" if self._brief else "")
             self._fresh.discard(session_id)
             return c, brief
 
@@ -168,12 +219,13 @@ class CrmBrain:
         pass  # the agent's durable session already holds the conversation
 
 
-def build_brain(settings, system_prompt: Optional[str] = None, toolbox=None, memory=None):
+def build_brain(settings, system_prompt: Optional[str] = None, toolbox=None, memory=None, inner=None):
     """The brain the settings ask for. Raises LLMError / RuntimeError with a friendly message.
-    The CRM agent owns its own tools and memory, so `toolbox` and `memory` only apply to LLMBrain."""
+    The CRM agent owns its own tools and memory, so `toolbox`, `memory` and `inner` only apply to
+    LLMBrain (the CRM agent still gets the constitution on every new session)."""
     provider = settings.brain_provider
     if provider == "crm":
         cfg = settings.llm_config("crm")
         # An unset URL lets the client fall back to CRM_AGENT_URL, then the default port.
         return CrmBrain(base_url=cfg.base_url or None, secret=cfg.api_key or None, system_prompt=system_prompt)
-    return LLMBrain(settings.llm_config(provider), system_prompt, toolbox=toolbox, memory=memory)
+    return LLMBrain(settings.llm_config(provider), system_prompt, toolbox=toolbox, memory=memory, inner=inner)
