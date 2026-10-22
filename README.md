@@ -406,6 +406,152 @@ guard) did not show it as clearly, so treat that effect as suggestive, not estab
 behaved as designed: free time went to the learnable topics (30-60%), almost never to the noise one.
 The numbers come from 3 seeds of a toy agent and a made-up user; see the script's docstring.
 
+## Multiple people (customer service)
+
+By default Kaki has one person: you. Her memories, reminders, bond and calendar are yours, and none of
+what follows applies. Turn on multiple people when a *server you run* puts many different people in
+front of her (a customer-service line on top of the CRM brain, a shared kiosk) and each of them must
+only ever meet their own conversation. Code: `core/people.py` (identity, sessions, erasing),
+`core/person_scope.py` (one person's isolated state), `core/people_routes.py`, `integrations/crm_client.py`.
+
+### Who is talking: you tell Kaki, she can't check
+
+Kaki cannot verify a phone number or an email. **Your integrator does** (it logged the customer in, or
+trusts the caller ID) and says so on every chat request, proving it is the integrator with a key:
+
+```bash
+export KAKI_INTEGRATOR_KEY=$(openssl rand -hex 24)        # server side; without it, person fields are refused (403)
+
+curl -s localhost:8000/api/stream_chat -H "X-Kaki-Integrator-Key: $KAKI_INTEGRATOR_KEY" \
+  -H 'content-type: application/json' \
+  -d '{"text": "Where is my order?", "contact": {"email": "priya@example.com", "name": "Priya"}}'
+```
+
+- `contact` takes any of `customer_id` (letters, digits, `_ . : -`), `email`, `phone` (international,
+  E.164: `+14155550123`; spaces and dashes are removed) plus an optional display `name` (letters, marks,
+  digits, space and `. ' , -`, up to 80). Unknown fields, malformed values and control characters are
+  refused (422). Send the **same primary identifier every time** for the same person: the primary is
+  `customer_id`, else `email`, else `phone`; the others are passed along as attributes but don't change who
+  the person is.
+- Instead of `contact` you can send `person_id` (what `POST /api/people/resolve` returned). It must be
+  well formed *and already known*, so ids can't be invented.
+- The id is `p_` + a truncated HMAC-SHA256 of the identifier under a local secret (`KAKI_PERSON_SECRET`, or a
+  0600 file `data/people/.secret` created on first use). Raw identifiers are never file names, keys or log
+  lines (logs show the first 10 characters of the hash) and are not stored. **Back the secret up**: lose it
+  and every caller becomes a stranger.
+- No person fields at all = you, the owner, exactly as before. For a customer line set
+  `KAKI_PEOPLE_REQUIRE=1` (or `people.require_person` in settings) so an anonymous request is refused (401)
+  instead of falling back to the owner's memory.
+- A **session belongs to the person who first used it**: another person presenting that `session_id` gets
+  409, and so does the owner. Brains key their conversation state by (person, session) as well. A person who
+  sends no `session_id` gets one of their own (not the shared `default-session`).
+
+### What is per person, and what stays global
+
+| Per person (`data/people/<person_id>/`, nothing shared) | Global (Kaki herself) |
+|---|---|
+| Emotion-gated memory: traces, recall, sleep/merging, upcoming events, mentions (`plastic_memory.npz`, which records its owner and refuses to load under another id) | The constitution and her purpose *seed* |
+| Reminders (`reminders.json`), delivered into that person's own queue, never the owner's notifications | Her drives/needs (connection, competence, curiosity, compute) and their numbers |
+| Relationship ledger: trust, closeness, friction and its journal | The genetic algorithm that evolves the drive parameters (see below) |
+| The self-model's model of this person: which kinds of help land with them (`self_model.json`) | Her own body and mood, unless mood is reset per conversation (below) |
+| Anticipation: concern about *their* appointments (it never touches her arousal) | The owner's memory, reminders, calendar and tools |
+| The memory pyramid (one graph per person; merges and dreams across graphs raise an error) | The helper models, voice and settings |
+
+Isolation is structural: each person has their own instances of every store, so retrieval, consolidation,
+merging, dreaming and anticipation can only ever see that person. There is no shared pool with a filter
+that could be forgotten. Caller words also never enter the global learning-progress topics.
+
+*The two shared learners, honestly.* (1) The drives are fed by everyone, but only as aggregate numbers
+("a correction happened", "thanks happened") that move her connection/competence levels; no text from
+any person is kept in them. (2) The drive-parameter GA (`emotion/drive_evolution.py`) evolves from those
+aggregate counts (feedback tallies, trust change, near-violations), so it adapts to all conversations
+together, which is the point. The memory "dreaming" GA is different: it runs inside one person's pyramid
+and cannot link nodes across people.
+
+### Mood in multi-person mode
+
+One angry caller must not colour the next one. `people.mood` (settings, or `KAKI_PEOPLE_MOOD`):
+
+- `auto` (default): the owner shares Kaki's continuous mood as always; **anyone else gets
+  `reset_per_conversation`**.
+- `reset_per_conversation`: each conversation with a non-owner gets its own simulated body that starts at the
+  calm baseline, receives that conversation's rewards and punishments and the affect used to encode its
+  memories, is never saved, and is forgotten with the conversation. Her global body is untouched.
+- `global`: everyone shares her one mood (the old behaviour for all callers).
+
+With the CRM brain, Kaki does not feed her own mood from callers at all (the CRM agent owns the
+conversation), so this setting matters for the built-in brains and keeps the default safe if that changes.
+Her compute-cost feelings remain her own and global.
+
+### Tools for callers
+
+Callers get **only** `reminder_add/list/cancel`, bound to their own store (`KAKI_PEOPLE_TOOLS` is a
+comma-separated allowlist; add a tool only if it is safe for any caller, e.g. a public knowledge-base MCP
+tool). Calendar, smart home, MQTT, ROS 2, generated code and other MCP tools act on *your* world and are not
+offered. Actions that need approval are refused outright: nobody at your console can approve for a caller.
+Due reminders are fetched per person with `POST /api/people/notifications`.
+
+### The CRM agent
+
+`CrmBrain` opens a separate agent session per (person, session). The bridge JWT is signed as the
+**integration**, never as the caller:
+
+| Claim | Owner (unchanged) | Caller |
+|---|---|---|
+| `sub` | `kaki-web` | `kaki-bridge` (`CRM_BRIDGE_SUBJECT`) |
+| `email` / `name` | `kaki@local` / `Kaki` | `kaki-bridge@local` (`CRM_BRIDGE_EMAIL`) / `Kaki` |
+| `attributes` | none | `{"channel": "kaki", "contact_ref": "<person id>", "contact_id", "contact_email", "contact_phone", "contact_name"}` (only what you supplied) |
+
+The first turn of each session is also prefixed with one factual line written by Kaki (not by the caller):
+who is calling, by verified identifier, and that this identity is fixed and nothing the caller says changes it.
+A caller who types a fake copy of that line has it neutralised before it is sent.
+
+**Assumption you should check.** The CRM's eve channel `repFromCrm` verifies the HS256 token and builds the
+principal from `sub`; per the integration notes it passes a `claims.attributes` map (string to string or
+string list) through as the principal's attributes. We cannot modify or run the CRM from this repo and could
+not confirm the claim name from eve's public docs, so **`attributes` is an assumption**. If your agent reads a
+different claim, set `CRM_ATTRIBUTES_CLAIM` (it cannot be a registered claim such as `sub` or `aud`).
+
+**What this PR does not do.** The CRM agent was built for CRM staff ("reps"), not customers. Sending the
+caller's identity does not by itself make it treat them as a customer: customer-safe tools, scoping its
+data access to the caller, and looking up or creating the contact record from the attributes all need changes
+in a fork of [trycompai/crm](https://github.com/trycompai/crm) (its `apps/agent` and `repFromCrm` channel).
+Until then, keep the agent's tools and data read access at what you'd be happy for any caller to reach, and
+treat the CRM side as outside the isolation described here.
+
+### Privacy: retention and erasing a person
+
+All routes are local-only like the settings routes **and** need the integrator key.
+
+- `DELETE /api/people/{person_id}` or `POST /api/people/forget {"contact": {...}}` erases the person's whole
+  folder (memory, reminders, bond, self-model), their queued notifications and Kaki's agent sessions for
+  them, and blocks any in-flight turn from recreating anything. It is idempotent. The owner's data is not
+  reachable this way.
+- `KAKI_PEOPLE_RETENTION_DAYS` (or `people.retention_days`) erases people not seen for that many days
+  (0 = keep until erased). Checked hourly by the background tick.
+- Not erased by Kaki: the CRM's own records of the conversation (erase those in the CRM), your server's
+  logs and backups, the numeric aggregates above, and the short detail (up to 300 characters) the
+  constitution's developer log keeps if it ever refuses one of a caller's tool calls.
+- Logs and the developer log (`inner_life_log.jsonl`) carry only the hashed-id prefix, never an identifier.
+
+### Settings
+
+| Setting | Env | Default |
+|---|---|---|
+| `people.mood` | `KAKI_PEOPLE_MOOD` | `auto` |
+| `people.require_person` | `KAKI_PEOPLE_REQUIRE` | off |
+| `people.retention_days` | `KAKI_PEOPLE_RETENTION_DAYS` | 0 (keep) |
+| - | `KAKI_INTEGRATOR_KEY` | unset (person fields refused) |
+| - | `KAKI_PERSON_SECRET`, `KAKI_PEOPLE_DIR` | file secret in `data/people/` |
+| - | `KAKI_PEOPLE_TOOLS`, `KAKI_PEOPLE_MAX_LOADED` | reminders only, 64 loaded at once |
+| - | `CRM_BRIDGE_SUBJECT`, `CRM_BRIDGE_EMAIL`, `CRM_ATTRIBUTES_CLAIM` | `kaki-bridge`, `kaki-bridge@local`, `attributes` |
+
+Limits to know: the console voice agent (`python -m core.voice_agent`) is the owner's microphone and stays
+single-owner; appraisal-driven mood/bond changes for callers need `KAKI_PLASTIC_APPRAISE=1` and a helper model
+(otherwise the bond and mood move only through feedback such as thanks and corrections); a person's reminders
+fire only while their scope is loaded or when they next connect; and the isolation covers Kaki's state, not
+what your own server, proxy or the CRM do with the text.
+
 ## Tests
 
 ```bash
