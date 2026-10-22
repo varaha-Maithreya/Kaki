@@ -30,7 +30,7 @@ from core import constitution
 from core.self_model import (SelfModel, claims_certainty, classify_help, introspection_block, is_why_question)
 from emotion.drive_evolution import DriveEvolver, TenureStats
 from emotion.needs import (DEFAULT_PARAMS, Budget, EngagementRefused, HomeostaticDrives, ResourceMeter,
-                           detect_feedback, topics_of, urge_block)
+                           detect_feedback, is_pure_feedback, topics_of, urge_block)
 
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
@@ -164,7 +164,7 @@ class InnerLife:
                 self._log({"type": "episode", "kind": self._pending["kind"], "feedback": kinds,
                            "evidence": credited})
             # A message that is only a reaction ("thanks, that worked") isn't a new request for help.
-            reaction_only = bool(kinds) and not tools and len((user_text or "").split()) <= 8
+            reaction_only = not tools and is_pure_feedback(user_text, kinds)
             self._pending = None if reaction_only else {"kind": classify_help(user_text, tools), "reward": 0.0,
                                                          "at": self.clock()}
 
