@@ -54,3 +54,25 @@ def pytest_report_header(config):
 def tmp_settings(tmp_path, monkeypatch):
     from core.settings import Settings
     return Settings(str(tmp_path / "settings.json"))
+
+
+@pytest.fixture
+def people_env(tmp_path, monkeypatch):
+    """An Engine whose owner state and people directory live in tmp_path, with an integrator key set."""
+    monkeypatch.setenv("KAKI_INTEGRATOR_KEY", "integrator-key-0123456789")
+    monkeypatch.setenv("KAKI_PERSON_SECRET", "test-person-secret-0123456789abcdef")
+    monkeypatch.setenv("KAKI_PLASTIC_PATH", str(tmp_path / "owner_plastic.npz"))
+    monkeypatch.setenv("KAKI_INNER_LIFE_PATH", str(tmp_path / "owner_inner.json"))
+    for name in ("KAKI_PEOPLE_MOOD", "KAKI_PEOPLE_REQUIRE", "KAKI_PEOPLE_RETENTION_DAYS", "KAKI_PEOPLE_TOOLS"):
+        monkeypatch.delenv(name, raising=False)
+    from core.engine import Engine
+    from core.people import PeopleManager, PeopleStore
+    from core.settings import Settings
+    from emotion.emotional_mind import EmotionalMind, Personality
+    from emotion.simulated_body import SimulatedBody
+    e = Engine(Settings(str(tmp_path / "settings.json")))
+    e.people = PeopleManager(e, PeopleStore(str(tmp_path / "people")))
+    e._body = SimulatedBody(state_file=None)          # never touch data/affect_state.json
+    e._mind = EmotionalMind(e._body, Personality())
+    yield e
+    e.people.close()
