@@ -440,13 +440,60 @@ def _anthropic_headers(cfg: LLMConfig) -> dict:
 # Public API
 # ---------------------------------------------------------------------------------------------
 
+# ---- resource use: every call is reported to listeners (Kaki's compute need, emotion/needs.py) ----
+_usage_listeners: List = []
+
+
+def add_usage_listener(callback) -> None:
+    """callback(cfg, tokens_in, tokens_out, estimated) after every model call (also cancelled or failed
+    ones). Token counts come from the provider when it reports them, else ~4 characters per token."""
+    if callback not in _usage_listeners:
+        _usage_listeners.append(callback)
+
+
+def remove_usage_listener(callback) -> None:
+    if callback in _usage_listeners:
+        _usage_listeners.remove(callback)
+
+
+def _report_usage(cfg, usage: dict, prompt_chars: int, out_chars: int):
+    if not _usage_listeners:
+        return
+    tin, tout = usage.get("in"), usage.get("out")
+    estimated = tin is None or tout is None
+    tin = tin if tin is not None else prompt_chars / 4.0
+    tout = tout if tout is not None else out_chars / 4.0
+    for cb in list(_usage_listeners):
+        try:
+            cb(cfg, float(tin), float(tout), estimated)
+        except Exception as e:
+            print(f"[LLM] usage listener failed: {e!r}")
+
+
 def stream_events(cfg: LLMConfig, messages: List[dict], tools: Optional[List[dict]] = None, cancel=None,
                   max_tokens: int = 1024) -> Iterator[Union[str, ToolCall]]:
     """
     Yield text deltas (str) as the model writes them, then any ToolCall it made. `tools` is a list of
     neutral {"name", "description", "parameters"} specs; `cancel` is an optional threading.Event.
     Raises ToolsUnsupported (before anything is yielded) if the model refuses tools.
+    Every call's token use is reported to add_usage_listener() callbacks when it ends.
     """
+    usage: dict = {}
+    prompt_chars = sum(len(str(m.get("content") or "")) for m in messages) + len(json.dumps(tools or []))
+    out_chars = 0
+    started = False
+    try:
+        for ev in _stream_events(cfg, messages, tools, cancel, max_tokens, usage):
+            started = True
+            out_chars += len(ev) if isinstance(ev, str) else len(json.dumps(getattr(ev, "arguments", {}) or {}))
+            yield ev
+    finally:
+        if started or usage:
+            _report_usage(cfg, usage, prompt_chars, out_chars)
+
+
+def _stream_events(cfg: LLMConfig, messages: List[dict], tools: Optional[List[dict]], cancel, max_tokens: int,
+                   usage: dict) -> Iterator[Union[str, ToolCall]]:
     cfg.check()
     if tools and not supports_tools(cfg):
         raise ToolsUnsupported(f"{cfg.spec.name} model '{cfg.model_id}' can't use tools.",
@@ -475,6 +522,12 @@ def stream_events(cfg: LLMConfig, messages: List[dict], tools: Optional[List[dic
                 except ValueError:
                     continue
                 kind = ev.get("type")
+                if kind == "message_start":
+                    u = (ev.get("message") or {}).get("usage") or {}
+                    if u.get("input_tokens") is not None:
+                        usage["in"] = u["input_tokens"]
+                elif kind == "message_delta" and (ev.get("usage") or {}).get("output_tokens") is not None:
+                    usage["out"] = ev["usage"]["output_tokens"]
                 if kind == "content_block_start":
                     block = ev.get("content_block") or {}
                     if block.get("type") == "tool_use":
@@ -522,6 +575,10 @@ def stream_events(cfg: LLMConfig, messages: List[dict], tools: Optional[List[dic
                 continue
             if ev.get("error"):
                 raise LLMError(f"{cfg.spec.name} stopped: {_error_text_from(ev)}")
+            u = ev.get("usage") or {}
+            if isinstance(u, dict) and u.get("prompt_tokens") is not None:
+                usage["in"] = u["prompt_tokens"]
+                usage["out"] = u.get("completion_tokens", 0)
             for choice in ev.get("choices") or []:
                 delta = choice.get("delta") or {}
                 text = delta.get("content")

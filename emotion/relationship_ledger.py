@@ -117,4 +117,9 @@ class RelationshipLedger:
         else:
             dynamic = "You are warmly neutral toward this user."
             
-        return f"<RELATIONSHIP>\n{dynamic} Intimacy: {self.intimacy:.2f}, Friction: {self.friction:.2f}\n</RELATIONSHIP>"
+        # Words, not numbers: the model gets a felt sense of the bond, never its raw metrics.
+        closeness = ("You feel close to them." if self.intimacy > 0.6 else
+                     "You're getting to know each other." if self.intimacy > 0.25 else "You don't know them well yet.")
+        tension = ("There has been real tension between you lately." if self.friction > 0.5 else
+                   "There's been a little friction." if self.friction > 0.2 else "")
+        return "<RELATIONSHIP>\n" + " ".join(x for x in (dynamic, closeness, tension) if x) + "\n</RELATIONSHIP>"
