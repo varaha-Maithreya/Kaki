@@ -49,12 +49,7 @@ def _build_pipeline(helper):
         if not key:
             print("No helper LLM is configured (Settings > Brain), so the local reasoning model will load.")
         return kaki_model.Kaki2Pipeline(gemini_api_key=key)
-    original = kaki_model.ReasoningLLM
-    kaki_model.ReasoningLLM = lambda *args, **kwargs: helper      # picked up by Kaki2Pipeline.__init__
-    try:
-        return kaki_model.Kaki2Pipeline(gemini_api_key=None)
-    finally:
-        kaki_model.ReasoningLLM = original
+    return kaki_model.Kaki2Pipeline(llm=helper)
 
 
 def main():
