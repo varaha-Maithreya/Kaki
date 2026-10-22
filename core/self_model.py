@@ -72,7 +72,14 @@ class Episode:
 
     def __init__(self):
         self.pending: Optional[dict] = None
-        self.turn: dict = {"reward": 0.0, "tool_kind": None}
+        self.turn: dict = self.fresh_turn()
+
+    @staticmethod
+    def fresh_turn() -> dict:
+        """reward: drive reduction so far; tin/tout/tts: what the reply being written has cost;
+        failed: a tool failed this turn; saved: tokens a reused skill saved (core/skills.py)."""
+        return {"reward": 0.0, "tool_kind": None, "tin": 0.0, "tout": 0.0, "tts": 0.0, "failed": False,
+                "saved": 0.0}
 
 
 class SelfModel:

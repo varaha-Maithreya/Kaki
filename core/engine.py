@@ -197,6 +197,21 @@ class Engine:
         except LLMError:
             return None
 
+    def frugal_plan(self) -> dict:
+        """How to economise right now (core/inner_life.py frugal_plan): empty until the inner life exists."""
+        inner = self._inner
+        try:
+            return inner.frugal_plan() if inner is not None else {}
+        except Exception:
+            return {}
+
+    def affordable_helper(self) -> Optional[ChatLLM]:
+        """The helper model for NON-URGENT side jobs (contradiction checks, optional appraisal). While Kaki
+        is over her budget it returns None, so that work waits; replies to people are never held back."""
+        if self.frugal_plan().get("defer_background"):
+            return None
+        return self.helper_llm()
+
     # ------------------------------------------------------------------ tools
     def start_tools(self):
         """Load tools and start the reminder scheduler, without the brain or voice (console agent)."""
@@ -277,7 +292,7 @@ class Engine:
                 pm = PlasticMemory(cfg["path"], PlasticConfig(capacity=cfg["capacity"]))
                 # Contradictions go through the pyramid's LLM check (helper model, read lazily so a
                 # helper chosen later applies); without one, the no-LLM heuristic decides.
-                pm.resolver = ContradictionResolver(self.helper_llm, cfg["resolver_interval_seconds"],
+                pm.resolver = ContradictionResolver(self.affordable_helper, cfg["resolver_interval_seconds"],
                                                     cfg["resolver_per_hour"])
                 self._affect()                               # creates the body the hook reports to
                 hook = EmotionGatedMemory(pm, affect=self._affect, appraise=self._appraise if cfg["appraise"] else None,
@@ -301,7 +316,7 @@ class Engine:
     def _appraise(self, text: str):
         """Opt-in (KAKI_PLASTIC_APPRAISE=1) appraisal for the web brain: one helper-LLM call per turn,
         off the reply path, which also moves the simulated body like the console agent does."""
-        helper = self.helper_llm()
+        helper = self.affordable_helper()               # optional work: waits while over budget
         if helper is None:
             return None
         from emotion.appraisal_engine import AppraisalEngine
