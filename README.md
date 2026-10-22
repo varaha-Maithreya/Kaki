@@ -150,6 +150,141 @@ The memory pyramid (`memory/memory_pyramid.py`) uses `memory/embeddings.py`:
 
 Set `KAKI_EMBED_BACKEND=hash` to force the fallback (the tests do).
 
+## Emotion-gated memory
+
+Kaki's emotion system (`emotion/`) used to change only her tone. Now it also changes what she
+learns and how firmly she holds on to it. `memory/plastic_memory.py` is a fast associative memory
+in which affect is the learning signal, in the way dopamine and other neuromodulators are in brains.
+It runs next to the memory pyramid and doesn't replace it. It needs only numpy.
+
+**Sparse codes, from the fruit fly.** In a fly's mushroom body, a few dozen smell channels fan out
+through random wiring to about 2,000 Kenyon cells, and only around 5% of them fire for any one smell.
+Kaki does the same with text. The embedding of a message goes through a fixed random wiring into
+4,096 cells, and the 5% most active stay on (k-winners-take-all). Related messages switch on
+overlapping cells and unrelated ones barely overlap, so a new memory disturbs old ones very little.
+The wiring comes from a fixed seed, so a given text gets the same code in every process and after
+every restart.
+
+**A three-factor learning rule.** Each memory trace has a weight on each of its active cells. A
+weight changes by *learning rate × pre (cell active) × post (this trace) × modulator*, which is
+the dopamine-gated rule the fly uses:
+- Salience comes from valence and from prediction error. A strongly positive or negative moment
+  is encoded strongly, and so is a surprising one, even if it's emotionally neutral, the way
+  surprise makes people remember things. Prediction error has three sources, in this order: the
+  appraisal (its surprise score, or a clash of positive and negative feelings, the same signals
+  `EmotionalMind` uses to fire `SimulatedBody.trigger_prediction_error`); a body prediction-error
+  spike since the previous turn; and a confirmed contradiction of something Kaki already knew
+  (see below). A near-neutral, unsurprising moment is encoded weakly. It's still stored, but it
+  fades and gets pushed out first.
+- High arousal and high surprise make memory more plastic. They raise the learning rate and soften
+  resistance to change for that moment. When there's no appraisal at all, novelty (how little the
+  message overlaps with anything stored) raises the learning rate. Novelty never counts as
+  salience, because something new isn't necessarily surprising.
+- When Kaki is calm (low arousal), learning runs at the normal rate.
+
+**Viscosity: memories harden, and a shock softens them.** Every trace has a *viscosity*, which is
+its resistance to change. Viscosity goes up each time the trace is used (recalled into a reply, or
+said again) and each night of "sleep" it survives, more for salient or useful traces. Hardened
+traces decay far more slowly: the decay rate is divided by 1 + 2 × viscosity. They also resist
+being overwritten.
+
+**Contradictions go through the memory pyramid's resolver.** When a new moment overlaps a stored
+one enough (sharing at least 40% of its cells, a cheap pre-filter), the pair is judged by
+`judge_memory_conflict` in `memory/memory_pyramid.py`. That's the same LLM prompt
+`AxiomReconciler` uses for axioms, now a shared helper, and it runs on the helper LLM.
+- "Same" reinforces the old trace.
+- "Contradiction / growth" (as in "my favourite colour is red now") melts the old trace's
+  viscosity, weakens the cells the two share, and supersedes it. A superseded value is never
+  recalled again, even if its replacement is later forgotten. The update is stored with
+  prediction-error salience and the resolver's "User used to X, but now Y" history.
+- "Unrelated" stores the new moment normally.
+
+The check runs only when that similarity threshold is crossed. Answers are cached, and calls are
+rate-limited (one per 15 s, 30 per hour by default) and made outside the memory's lock. Without a
+helper LLM, or when the rate limit is hit, a no-LLM heuristic decides instead: the content
+disagrees and there's real surprise (appraised, or for keyed facts the disagreement itself).
+
+A confirmed contradiction is also sent back to the body as `trigger_prediction_error`, so Kaki's
+affect reflects it: memory to emotion and back to memory. Only the part that `EmotionalMind`
+hasn't already fired for the same appraisal is sent, so nothing fires twice, and memory's own
+spikes don't count as surprise on the next turn. A mild contradiction leaves a hardened memory
+alone, while a confirmed one moves it. This is stress-softening, like a shear-thinning fluid.
+
+**The pyramid and the plastic memory stay consistent.** When the plastic memory supersedes a
+trace, the pyramid event linked to it is marked "(since updated)" in the pyramid's prompt. When
+`AxiomReconciler` merges contradicting axioms, its `on_merge` listener does the reverse: the
+plastic memory stores the merged truth and supersedes the traces that match the old axiom more
+than the new one. The console agent now runs the reconciler on each new axiom; before this, it
+was never called.
+
+**Forgetting.** Weights decay over time. A trace that hasn't hardened halves in about 35 hours,
+and a hardened one can last months. Traces too weak to matter are dropped. When the store is full
+(2,000 traces by default), the weakest, least viscous, least salient trace is removed first.
+
+**Sleep.** While Kaki is idle, the engine's background tick runs `consolidate()`, which replays
+everything written or used since the last sleep. It merges near-duplicates and hardens traces by
+how salient and how useful they were. It weakens traces that a contradiction superseded. It also
+marks the memory-pyramid events linked to hardened traces as recently used, which keeps them from
+being archived by the pyramid's forgetting curve. Sleep happens at most once every 30 minutes, only
+after 2 minutes with no conversation, and never while a reply is streaming.
+
+**Where it's wired in.** In the console voice agent (`core/voice_agent.py`), each user turn is
+learned right after appraisal, using the current valence, arousal and surprise. What the memory
+recalls goes into the CRM brain's prompt as an `<EMOTIONAL_MEMORY>` block next to the pyramid
+context, and Kaki's reply is attached to the memory. In the web app, `LLMBrain` recalls into the
+system prompt before each reply and learns the user's message afterwards, off the event loop. The
+web path has no appraisal by default, so it uses the simulated body's current affect (mostly near
+its resting state) and novelty as surprise. Set `KAKI_PLASTIC_APPRAISE=1` to score every web turn
+with the helper LLM. That costs one extra call per turn, made after the reply. The CRM brain in
+the web app manages its own memory, so this feature leaves it alone.
+
+**Settings** (`.env`, or `"memory"` in `kaki_settings.json`; saved values win):
+
+| Setting | Default | |
+|---|---|---|
+| `KAKI_PLASTIC_MEMORY` / `memory.emotion_gated` | on | `0` turns the feature off (no recall, no learning) |
+| `KAKI_PLASTIC_CONSOLIDATE_MINUTES` / `memory.consolidate_minutes` | 30 | sleep at most this often |
+| `KAKI_PLASTIC_IDLE_SECONDS` | 120 | quiet time required before sleeping |
+| `KAKI_PLASTIC_CAPACITY` | 2000 | maximum traces kept |
+| `KAKI_PLASTIC_PATH` | `data/plastic_memory.npz` | where it's saved (atomic writes) |
+| `KAKI_PLASTIC_APPRAISE` | off | appraise web turns with the helper LLM |
+| `KAKI_PLASTIC_RESOLVER_INTERVAL_SECONDS` | 15 | minimum time between contradiction checks |
+| `KAKI_PLASTIC_RESOLVER_PER_HOUR` | 30 | contradiction checks per hour (`0` = heuristic only) |
+
+The feature is on by default for four reasons: it keeps only what was said to Kaki, it stays on
+this machine (`data/` is git-ignored), it adds nothing heavier than numpy, and its size is bounded.
+To wipe it, delete `data/plastic_memory.npz`. If you change the embedding model, the stored text is
+embedded again on the next start.
+
+**Benchmark.** `python scripts/benchmark_plastic_memory.py` runs in about 25 s on a CPU. It feeds
+a synthetic stream of keyed facts into stores of the same capacity. Some facts are emotionally
+salient, some are rewritten later with no affect or surprise label, and chit-chat distractors
+are mixed in. The stores are:
+- (a) this memory, with an *oracle* resolver that answers from the synthetic ground truth. It's an
+  upper bound for the LLM path, not a measurement of any LLM.
+- (a) this memory with only the no-LLM fallback.
+- (b) the same memory with a flat learning rate and no hardening.
+- (c) a FIFO recency store.
+
+With the oracle, (a) keeps 100% of old salient facts and gets 100% of their rewrites right. With
+the fallback, it keeps 38% and gets 76% right. (b) and (c) keep 16-18%, and no condition returns
+stale values any more (before this change, 10% did). The cost is on neutral facts. Old neutral
+facts are kept 5% of the time with the oracle and 13% with the fallback, against 14-16% for (b)
+and (c). Rewrites of neutral facts are right 13-20% of the time, against 44-53%. Neutral facts
+are encoded weakly and are mostly evicted before their rewrite arrives, so there's nothing left to
+contradict, and the update is just another weak, neutral moment. The fallback's word-overlap
+heuristic also flags different facts with similar keys as contradictions. The script prints the
+full table, followed by the table from before this change.
+
+**Limitations.** This simulates affect steering memory. It isn't real emotion, and it never
+retrains the LLM. All it does is choose which past moments are put in front of the model and how
+long they're kept. The hashing fallback embedding matches wording rather than meaning, so install
+`sentence-transformers` for real semantic recall. With a helper LLM, contradictions are judged by
+the pyramid's resolver, so they're only as good as that model. A turn that crosses the similarity
+threshold adds one LLM call, made inside the console agent's turn (in the web app it happens after
+the reply). Without a helper LLM, the heuristic decides by overlap plus surprise, not by
+understanding, so two different facts that are worded alike can be mistaken for an update.
+
 ## Tests
 
 ```bash

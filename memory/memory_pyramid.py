@@ -3,7 +3,7 @@ import math
 import json
 import uuid
 import random
-from typing import List, Dict, Set
+from typing import Callable, Dict, List, Optional, Set
 
 from memory.embeddings import embed
 
@@ -305,30 +305,18 @@ class MemoryConsolidator:
             print(f"Level 2 Consolidation failed: {e}")
 
 
-class AxiomReconciler:
-    def __init__(self, memory_graph, llm_client, collision_threshold=0.65):
-        self.graph = memory_graph
-        self.llm = llm_client
-        self.threshold = collision_threshold 
-
-    def evaluate_new_axiom(self, new_axiom):
-        """Checks a newly minted axiom against existing Level 2 nodes."""
-        existing_axioms = [
-            self.graph.nodes[nid] for nid in self.graph.levels.get(2, []) 
-            if nid != new_axiom.node_id
-        ]
-        
-        for old_axiom in existing_axioms:
-            similarity = cosine_similarity(new_axiom.embedding, old_axiom.embedding)
-            if similarity >= self.threshold:
-                self._resolve_collision(old_axiom, new_axiom)
-
-    def _resolve_collision(self, old_axiom, new_axiom):
-        """Prompts the LLM to determine if the overlapping axioms conflict."""
-        prompt = f"""
-        You are managing a user's psychological profile. Compare these two core axioms.
-        Old Axiom: "{old_axiom.content}"
-        New Axiom: "{new_axiom.content}"
+def judge_memory_conflict(llm_client, old_text: str, new_text: str, subject: str = "core axioms",
+                          label: str = "Axiom") -> Optional[dict]:
+    """
+    Ask the LLM whether two overlapping memories contradict, show growth, or say the same thing.
+    Shared by AxiomReconciler (pyramid axioms) and the emotion-gated plastic memory (single facts).
+    -> {"action": "merge" | "keep_both" | "discard_new", "merged": "User used to X, but now Y"},
+       or None when the model is unavailable or answers something unusable.
+    """
+    prompt = f"""
+        You are managing a user's psychological profile. Compare these two {subject}.
+        Old {label}: "{old_text}"
+        New {label}: "{new_text}"
         
         Determine if they contradict, show personal growth, or represent the exact same trait.
         If they contradict or show growth, merge them into a single chronological truth (e.g., "User used to X, but now Y").
@@ -339,20 +327,52 @@ class AxiomReconciler:
             "merged_axiom": "The resolved 1-sentence truth (if action is merge)"
         }}
         """
+    try:
+        messages = [{"role": "system", "content": prompt}]
+        response = llm_client.chat(messages)
+        raw = response.get("content", "").replace("```json", "").replace("```", "").strip()
+        data = json.loads(raw)
+        action = data.get("action")
+        if action not in ("merge", "keep_both", "discard_new"):
+            return None
+        return {"action": action, "merged": str(data.get("merged_axiom") or "")}
+    except Exception as e:
+        print(f"Reconciliation failed: {e}")
+        return None
+
+
+class AxiomReconciler:
+    def __init__(self, memory_graph, llm_client, collision_threshold=0.65):
+        self.graph = memory_graph
+        self.llm = llm_client
+        self.threshold = collision_threshold 
+        # callback(old_axiom, new_axiom, merged_node) after a contradiction/growth merge, so other
+        # memories (the emotion-gated plastic memory) can retire what the merge made stale.
+        self.on_merge: List[Callable] = []
+
+    def evaluate_new_axiom(self, new_axiom):
+        """Checks a newly minted axiom against existing Level 2 nodes."""
+        existing_axioms = [
+            self.graph.nodes[nid] for nid in self.graph.levels.get(2, []) 
+            if nid != new_axiom.node_id
+        ]
         
-        try:
-            messages = [{"role": "system", "content": prompt}]
-            response = self.llm.chat(messages)
-            raw = response.get("content", "").replace("```json", "").replace("```", "").strip()
-            data = json.loads(raw)
-            
-            if data["action"] == "merge":
-                self._execute_merge(old_axiom, new_axiom, data.get("merged_axiom", ""))
-            elif data["action"] == "discard_new":
-                self._archive_node(new_axiom)
-                
-        except Exception as e:
-            print(f"Reconciliation failed: {e}")
+        for old_axiom in existing_axioms:
+            if new_axiom.level != 2:
+                break               # already merged or discarded by an earlier collision
+            similarity = cosine_similarity(new_axiom.embedding, old_axiom.embedding)
+            if similarity >= self.threshold:
+                self._resolve_collision(old_axiom, new_axiom)
+
+    def _resolve_collision(self, old_axiom, new_axiom):
+        """Prompts the LLM to determine if the overlapping axioms conflict."""
+        verdict = judge_memory_conflict(self.llm, old_axiom.content, new_axiom.content)
+        if verdict is None:
+            return
+        if verdict["action"] == "merge":
+            self._execute_merge(old_axiom, new_axiom, verdict["merged"])
+        elif verdict["action"] == "discard_new":
+            self._archive_node(new_axiom)
 
     def _execute_merge(self, old_axiom, new_axiom, merged_content):
         """Replaces the conflicting nodes with a unified axiom and rewires the graph."""
@@ -378,6 +398,12 @@ class AxiomReconciler:
         self._archive_node(old_axiom)
         self._archive_node(new_axiom)
         print(f"[Reconciler] Merged axiom: {merged_content}")
+        for callback in list(self.on_merge):
+            try:
+                callback(old_axiom, new_axiom, merged_node)
+            except Exception as e:
+                print(f"[Reconciler] merge listener failed: {e!r}")
+        return merged_node
 
     def _archive_node(self, node):
         """Removes the node from active Level 2 retrieval."""
@@ -601,6 +627,8 @@ class SynapseTranslator:
 def prepare_memory_for_prompt(node, translator):
     """Formats the node for the LLM context window."""
     base_text = f"- {node.content}"
+    if getattr(node, "superseded", False):
+        base_text += " (since updated)"
     
     if hasattr(node, 'synapse_weights') and node.synapse_weights:
         dream_context = translator.translate(node.synapse_weights)

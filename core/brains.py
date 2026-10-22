@@ -7,6 +7,9 @@ Brains: what decides the words Kaki says. The voice pipeline only needs two meth
 LLMBrain talks to any chat model (Ollama, Gemini, OpenAI, Claude, Groq ...) with Kaki's persona
 prompt, and can use Kaki's tools (tools/) in the same streamed pass when the model supports native
 tool calling. CrmBrain hands the whole turn to the CRM eve agent, which owns persona, memory and tools.
+
+LLMBrain can also take an emotion-gated memory hook (memory/plastic_memory.py): moments that stuck
+are recalled into the system prompt before each reply, and each user turn is learned after it.
 """
 
 import threading
@@ -48,12 +51,14 @@ clips, start that reply with [long]. Use it deliberately -- most replies should 
 class LLMBrain:
     kind = "llm"
 
-    def __init__(self, cfg: LLMConfig, system_prompt: Optional[str] = None, toolbox=None):
-        """toolbox: optional callable -> (ToolRegistry, ApprovalGate), read on every turn."""
+    def __init__(self, cfg: LLMConfig, system_prompt: Optional[str] = None, toolbox=None, memory=None):
+        """toolbox: optional callable -> (ToolRegistry, ApprovalGate), read on every turn.
+        memory: optional callable -> EmotionGatedMemory or None (None = feature off), read on every turn."""
         cfg.check()
         self.cfg = cfg
         self.system_prompt = system_prompt or DEFAULT_SYSTEM_PROMPT
         self.toolbox = toolbox
+        self.memory = memory
         self._sessions: "OrderedDict[str, list]" = OrderedDict()
         self._lock = threading.Lock()
 
@@ -68,6 +73,10 @@ class LLMBrain:
         with self._lock:
             history = list(self._sessions.get(session_id, ()))
             system = self.system_prompt
+        hook = self._memory_hook()
+        recall = hook.context(user_text) if hook is not None else ""
+        if recall:
+            system = f"{system}\n\n{recall}"
         messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": user_text}]
         from core.agent import stream_with_tools
         registry, gate = self.toolbox() if self.toolbox else (None, None)
@@ -87,6 +96,18 @@ class LLMBrain:
             del history[:-2 * MAX_TURNS]
             while len(self._sessions) > MAX_SESSIONS:
                 self._sessions.popitem(last=False)
+        hook = self._memory_hook()
+        if hook is not None and (user_text or "").strip():
+            hook.observe_later(user_text, reply=said)      # off the event loop: embedding + save
+
+    def _memory_hook(self):
+        if self.memory is None:
+            return None
+        try:
+            return self.memory()
+        except Exception as e:
+            print(f"[Brain] emotion-gated memory unavailable: {e!r}")
+            return None
 
 
 class CrmBrain:
@@ -147,12 +168,12 @@ class CrmBrain:
         pass  # the agent's durable session already holds the conversation
 
 
-def build_brain(settings, system_prompt: Optional[str] = None, toolbox=None):
+def build_brain(settings, system_prompt: Optional[str] = None, toolbox=None, memory=None):
     """The brain the settings ask for. Raises LLMError / RuntimeError with a friendly message.
-    The CRM agent owns its own tools, so `toolbox` only applies to LLMBrain."""
+    The CRM agent owns its own tools and memory, so `toolbox` and `memory` only apply to LLMBrain."""
     provider = settings.brain_provider
     if provider == "crm":
         cfg = settings.llm_config("crm")
         # An unset URL lets the client fall back to CRM_AGENT_URL, then the default port.
         return CrmBrain(base_url=cfg.base_url or None, secret=cfg.api_key or None, system_prompt=system_prompt)
-    return LLMBrain(settings.llm_config(provider), system_prompt, toolbox=toolbox)
+    return LLMBrain(settings.llm_config(provider), system_prompt, toolbox=toolbox, memory=memory)
