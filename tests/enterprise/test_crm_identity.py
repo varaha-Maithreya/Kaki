@@ -2,7 +2,7 @@
 import jwt
 import pytest
 
-from integrations.crm_client import CrmAgentClient, clean_attributes
+from enterprise.crm.client import CrmAgentClient, clean_attributes
 
 SECRET = "bridge-secret-at-least-32-bytes-long-xxxxxxxx"
 
@@ -37,9 +37,27 @@ def test_the_attribute_claim_cannot_overwrite_a_registered_or_principal_claim(cl
 
 
 def test_attributes_are_cleaned_to_the_shape_eve_expects():
-    from integrations.crm_client import clean_attributes
+    from enterprise.crm.client import clean_attributes
     out = clean_attributes({"a": "x", "b": ["y", "", None], "c": "", "d": None, "e": "tab\there\nnewline" + "z" * 400,
                             "f": 5, "g": ["one", "two"]})
     assert out["a"] == "x" and out["b"] == "y" and "c" not in out and "d" not in out
     assert "\n" not in out["e"] and "\t" not in out["e"] and len(out["e"]) <= 200
     assert out["f"] == "5" and out["g"] == ["one", "two"]
+
+
+def test_caller_attributes_carry_only_what_the_integrator_gave(people_env):
+    from enterprise.crm.identity import caller_attributes
+    p = people_env.people.resolve(contact={"customer_id": "C-9", "email": "x@y.io", "phone": "+14155550123",
+                                           "name": "Priya"})
+    assert caller_attributes(p) == {"channel": "kaki", "contact_ref": p.id, "contact_id": "C-9",
+                                    "contact_email": "x@y.io", "contact_phone": "+14155550123",
+                                    "contact_name": "Priya"}
+    bare = people_env.people.resolve(contact={"email": "bob@example.com"})
+    assert caller_attributes(bare) == {"channel": "kaki", "contact_ref": bare.id, "contact_email": "bob@example.com"}
+
+
+def test_crm_provider_is_a_whole_brain_that_never_claims_tools():
+    from core import llm
+    from core.llm import LLMConfig
+    assert llm.is_whole_brain("crm") and "crm" not in llm.CHAT_PROVIDERS
+    assert not llm.supports_tools(LLMConfig(provider="crm"))

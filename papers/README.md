@@ -31,7 +31,7 @@ Longer-term research ideas (new architectures, fly-inspired memory, local learni
 
 
 - [ ] Datasets: MELD and IEMOCAP are research-only licences. Fine for papers; don't ship models trained on them commercially.
-- [ ] Dependencies: CSM-1B and the CRM (`trycompai/crm`, MIT) are fine to cite/use; keep their notices. (TencentDB-Agent-Memory was removed: it was never wired up.)
+- [ ] Dependencies: CSM-1B and the CRM (`trycompai/crm`, MIT; integration code in `enterprise/`) are fine to cite/use; keep their notices. (TencentDB-Agent-Memory was removed: it was never wired up.)
 - [ ] Secrets: scan the full git history for keys before the repo goes public.
 - [ ] AI assistance: most venues require disclosing AI use in writing; code written with AI assistance should be understood and owned by the author. Read every module you describe.
 - [ ] arXiv preprint first, then the venue.
@@ -58,5 +58,6 @@ Longer-term research ideas (new architectures, fly-inspired memory, local learni
 | Emotion-gated plastic memory (mushroom-body style) | `memory/plastic_memory.py` |
 | Constitution, sandbox, self-model, inner life (urges) | `core/constitution.py`, `core/sandbox.py`, `core/self_model.py`, `core/inner_life.py` |
 | Multi-person identity and isolation | `core/people.py`, `core/person_scope.py`, `core/people_routes.py` |
+| Optional CRM brain and caller pass-through (not part of the personal agent) | `enterprise/` |
 | Benchmarks / simulation | `scripts/benchmark_plastic_memory.py`, `scripts/simulate_emergence.py` |
 | Design notes | the main `README.md` sections "Emotion-gated memory", "Drives, constitution and sandbox", "Multiple people" |

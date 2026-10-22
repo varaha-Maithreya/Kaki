@@ -28,7 +28,7 @@ os.environ.setdefault("KAKI_SANDBOX", "posix" if os.name == "posix" else "off")
 _HEAVY = {
     "test_async_chat.py": "torch", "test_chunking_strategies.py": "torch", "test_dynamic_skill.py": "torch",
     "test_emotions.py": "soundfile", "test_experiments.py": "torch", "test_fast_depth.py": "torch",
-    "test_local_stream.py": "torch", "test_long_audio.py": "torch", "test_pipeline.py": "torch",
+    "enterprise/test_local_stream.py": "torch", "test_long_audio.py": "torch", "test_pipeline.py": "torch",
     "test_studio_api.py": "soundfile",
 }
 

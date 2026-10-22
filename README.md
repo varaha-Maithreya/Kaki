@@ -2,13 +2,16 @@
 
 Kaki is a real-time voice companion: a FastAPI server (`server.py`) with a browser UI, a pluggable
 brain (Ollama, LM Studio, Gemini, OpenAI, Claude, Groq, OpenRouter, any OpenAI-compatible server,
-or the CRM agent), the CSM-1B voice, an emotional model, and a long-term memory pyramid.
+or an optional enterprise brain), the CSM-1B voice, an emotional model, and a long-term memory pyramid.
 
 ```bash
 pip install -r requirements.txt
 python server.py              # then open http://127.0.0.1:8000 and finish setup in the browser
 python -m core.voice_agent    # or: the console voice agent (microphone + speakers)
 ```
+
+CRM / customer-service integration is an optional enterprise feature and lives in [`enterprise/`](enterprise/README.md);
+Kaki runs fully without it.
 
 Configuration lives in Settings in the browser (saved to `kaki_settings.json`), or in `.env` for
 headless setups. `.env.example` lists every option.
@@ -230,13 +233,13 @@ after 2 minutes with no conversation, and never while a reply is streaming.
 
 **Where it's wired in.** In the console voice agent (`core/voice_agent.py`), each user turn is
 learned right after appraisal, using the current valence, arousal and surprise. What the memory
-recalls goes into the CRM brain's prompt as an `<EMOTIONAL_MEMORY>` block next to the pyramid
+recalls goes into the console agent's prompt as an `<EMOTIONAL_MEMORY>` block next to the pyramid
 context, and Kaki's reply is attached to the memory. In the web app, `LLMBrain` recalls into the
 system prompt before each reply and learns the user's message afterwards, off the event loop. The
 web path has no appraisal by default, so it uses the simulated body's current affect (mostly near
 its resting state) and novelty as surprise. Set `KAKI_PLASTIC_APPRAISE=1` to score every web turn
-with the helper LLM. That costs one extra call per turn, made after the reply. The CRM brain in
-the web app manages its own memory, so this feature leaves it alone.
+with the helper LLM. That costs one extra call per turn, made after the reply. An enterprise whole brain
+manages its own memory, so this feature leaves it alone.
 
 
 **Importance that doesn't come from emotion.** "My dentist appointment is on Friday at 9", said once
@@ -410,9 +413,9 @@ The numbers come from 3 seeds of a toy agent and a made-up user; see the script'
 
 By default Kaki has one person: you. Her memories, reminders, bond and calendar are yours, and none of
 what follows applies. Turn on multiple people when a *server you run* puts many different people in
-front of her (a customer-service line on top of the CRM brain, a shared kiosk) and each of them must
+front of her (a customer-service line, a shared kiosk) and each of them must
 only ever meet their own conversation. Code: `core/people.py` (identity, sessions, erasing),
-`core/person_scope.py` (one person's isolated state), `core/people_routes.py`, `integrations/crm_client.py`.
+`core/person_scope.py` (one person's isolated state), `core/people_routes.py`.
 
 ### Who is talking: you tell Kaki, she can't check
 
@@ -479,8 +482,8 @@ One angry caller must not colour the next one. `people.mood` (settings, or `KAKI
   memories, is never saved, and is forgotten with the conversation. Her global body is untouched.
 - `global`: everyone shares her one mood (the old behaviour for all callers).
 
-With the CRM brain, Kaki does not feed her own mood from callers at all (the CRM agent owns the
-conversation), so this setting matters for the built-in brains and keeps the default safe if that changes.
+A brain that owns the whole conversation (the enterprise CRM brain) is not fed callers' mood by Kaki at all,
+so this setting matters for the built-in brains and keeps the default safe if that changes.
 Her compute-cost feelings remain her own and global.
 
 ### Tools for callers
@@ -491,33 +494,11 @@ tool). Calendar, smart home, MQTT, ROS 2, generated code and other MCP tools act
 offered. Actions that need approval are refused outright: nobody at your console can approve for a caller.
 Due reminders are fetched per person with `POST /api/people/notifications`.
 
-### The CRM agent
+### CRM and customer-service brains (enterprise)
 
-`CrmBrain` opens a separate agent session per (person, session). The bridge JWT is signed as the
-**integration**, never as the caller:
-
-| Claim | Owner (unchanged) | Caller |
-|---|---|---|
-| `sub` | `kaki-web` | `kaki-bridge` (`CRM_BRIDGE_SUBJECT`) |
-| `email` / `name` | `kaki@local` / `Kaki` | `kaki-bridge@local` (`CRM_BRIDGE_EMAIL`) / `Kaki` |
-| `attributes` | none | `{"channel": "kaki", "contact_ref": "<person id>", "contact_id", "contact_email", "contact_phone", "contact_name"}` (only what you supplied) |
-
-The first turn of each session is also prefixed with one factual line written by Kaki (not by the caller):
-who is calling, by verified identifier, and that this identity is fixed and nothing the caller says changes it.
-A caller who types a fake copy of that line has it neutralised before it is sent.
-
-**Assumption you should check.** The CRM's eve channel `repFromCrm` verifies the HS256 token and builds the
-principal from `sub`; per the integration notes it passes a `claims.attributes` map (string to string or
-string list) through as the principal's attributes. We cannot modify or run the CRM from this repo and could
-not confirm the claim name from eve's public docs, so **`attributes` is an assumption**. If your agent reads a
-different claim, set `CRM_ATTRIBUTES_CLAIM` (it cannot be a registered claim such as `sub` or `aud`).
-
-**What this PR does not do.** The CRM agent was built for CRM staff ("reps"), not customers. Sending the
-caller's identity does not by itself make it treat them as a customer: customer-safe tools, scoping its
-data access to the caller, and looking up or creating the contact record from the attributes all need changes
-in a fork of [trycompai/crm](https://github.com/trycompai/crm) (its `apps/agent` and `repFromCrm` channel).
-Until then, keep the agent's tools and data read access at what you'd be happy for any caller to reach, and
-treat the CRM side as outside the isolation described here.
+The CRM agent integration, including how a caller is passed through to it, is an optional enterprise
+feature and lives in [`enterprise/`](enterprise/README.md). The isolation described here does not depend on
+it: it applies to every brain, and the built-in ones need nothing from `enterprise/`.
 
 ### Privacy: retention and erasing a person
 
@@ -529,7 +510,7 @@ All routes are local-only like the settings routes **and** need the integrator k
   reachable this way.
 - `KAKI_PEOPLE_RETENTION_DAYS` (or `people.retention_days`) erases people not seen for that many days
   (0 = keep until erased). Checked hourly by the background tick.
-- Not erased by Kaki: the CRM's own records of the conversation (erase those in the CRM), your server's
+- Not erased by Kaki: an enterprise brain's own records of the conversation (erase those there), your server's
   logs and backups, the numeric aggregates above, and the short detail (up to 300 characters) the
   constitution's developer log keeps if it ever refuses one of a caller's tool calls.
 - Logs and the developer log (`inner_life_log.jsonl`) carry only the hashed-id prefix, never an identifier.
@@ -544,13 +525,12 @@ All routes are local-only like the settings routes **and** need the integrator k
 | - | `KAKI_INTEGRATOR_KEY` | unset (person fields refused) |
 | - | `KAKI_PERSON_SECRET`, `KAKI_PEOPLE_DIR` | file secret in `data/people/` |
 | - | `KAKI_PEOPLE_TOOLS`, `KAKI_PEOPLE_MAX_LOADED` | reminders only, 64 loaded at once |
-| - | `CRM_BRIDGE_SUBJECT`, `CRM_BRIDGE_EMAIL`, `CRM_ATTRIBUTES_CLAIM` | `kaki-bridge`, `kaki-bridge@local`, `attributes` |
 
 Limits to know: the console voice agent (`python -m core.voice_agent`) is the owner's microphone and stays
 single-owner; appraisal-driven mood/bond changes for callers need `KAKI_PLASTIC_APPRAISE=1` and a helper model
 (otherwise the bond and mood move only through feedback such as thanks and corrections); a person's reminders
 fire only while their scope is loaded or when they next connect; and the isolation covers Kaki's state, not
-what your own server, proxy or the CRM do with the text.
+what your own server, proxy or an enterprise brain do with the text.
 
 ## Skill library
 

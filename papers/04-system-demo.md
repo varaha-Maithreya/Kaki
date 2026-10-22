@@ -16,5 +16,5 @@
 - [ ] Open-source the repo (licence choice: AGPL core suggested; check secrets in history first).
 - [ ] 2–3 minute video: conversation with emotion, a reminder/appointment concern, a light switched with approval, two callers isolated.
 - [ ] One-command setup and a short evaluation (latency, a small memory benchmark, a few user ratings).
-- [ ] Verify the CRM attributes claim name against a running CRM (`CRM_ATTRIBUTES_CLAIM`).
+- [ ] Verify the CRM attributes claim name against a running CRM (`CRM_ATTRIBUTES_CLAIM`, see `enterprise/README.md`).
 - [ ] Known gaps to state: console voice agent is owner-only; Docker sandbox tested only with mocks; POSIX fallback weaker; `audio/model.py` still has a hardcoded Gemini path worked around at startup.

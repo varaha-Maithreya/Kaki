@@ -54,8 +54,9 @@ def _env_brain_provider() -> str:
     explicit = (get_env("KAKI_LLM_PROVIDER") or "").strip().lower()
     if explicit in PROVIDERS:
         return explicit
-    if get_env("AGENT_BRIDGE_SECRET"):
-        return "crm"           # the original setup: the CRM agent is the brain
+    for pid, spec in PROVIDERS.items():      # the original setup: an enterprise whole brain with its secret set
+        if spec.whole_brain and spec.env_key and get_env(spec.env_key):
+            return pid
     for pid in ("gemini", "anthropic", "openai", "groq", "openrouter"):
         if get_env(PROVIDERS[pid].env_key):
             return pid

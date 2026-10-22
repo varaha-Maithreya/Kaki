@@ -16,13 +16,13 @@ foreign Host headers (DNS rebinding) and cross-origin writes (CSRF from other si
 from typing import Optional
 from urllib.parse import urlsplit
 
-import requests
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core.config import get_env
 from core.engine import engine
-from core.llm import PROVIDERS, LLMError, list_models, probe
+from core import plugins
+from core.llm import PROVIDERS, LLMError, is_whole_brain, list_models, probe
 from core.settings import normalize_worker_url
 
 _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
@@ -67,7 +67,7 @@ router = APIRouter(prefix="/api", dependencies=[Depends(local_only)])
 
 def _catalog():
     return [{
-        "id": p.id, "name": p.name, "protocol": p.protocol, "local": p.local, "needs_key": p.needs_key,
+        "id": p.id, "name": p.name, "protocol": p.protocol, "whole_brain": p.whole_brain, "local": p.local, "needs_key": p.needs_key,
         "key_url": p.key_url, "blurb": p.blurb, "tags": list(p.tags), "models": list(p.models),
         "default_model": p.default_model, "base_url": p.base_url,
     } for p in PROVIDERS.values()]
@@ -127,16 +127,8 @@ def llm_models(req: LLMProbe):
 @router.post("/llm/test")
 def llm_test(req: LLMProbe):
     cfg = _probe_config(req)
-    if cfg.provider == "crm":
-        if not cfg.api_key:
-            return {"ok": False, "error": "The CRM agent needs its bridge secret.",
-                    "hint": "Paste the AGENT_BRIDGE_SECRET the agent was started with."}
-        try:
-            requests.get(cfg.url, timeout=3)
-        except requests.RequestException:
-            return {"ok": False, "error": f"Can't reach the CRM agent at {cfg.url}.",
-                    "hint": "Start it (crm/apps/agent) and try again."}
-        return {"ok": True, "reply": "The CRM agent is reachable.", "model": "", "first_token_ms": 0, "total_ms": 0}
+    if is_whole_brain(cfg.provider):          # enterprise brain: its own check (core/plugins.py)
+        return plugins.probe(cfg)
     try:
         return probe(cfg)
     except LLMError as e:
