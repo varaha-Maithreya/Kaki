@@ -1,9 +1,9 @@
 import asyncio
 import base64
 import json
-import re
 import threading
 from contextlib import asynccontextmanager
+from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -12,12 +12,12 @@ from pydantic import BaseModel, Field
 
 from core.config import get_env, load_env
 from core.engine import engine
+from core.people import SESSION_ID_RE, PersonError  # noqa: F401  (SESSION_ID_RE stays importable from here)
 from core.settings_routes import router as settings_router, untrusted_reason
 
 load_env()
 
 MAX_TEXT_CHARS = 1000
-SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 
 # The GPU can only do one reply at a time; queueing beyond this is refused instead of piling up.
 _reply_slots = asyncio.Semaphore(2)
@@ -73,6 +73,9 @@ async def local_only_guard(request: Request, call_next):
 
 app.include_router(settings_router)
 
+from core.people_routes import router as people_router  # noqa: E402
+app.include_router(people_router)
+
 # Optional routers other components add without touching this file: each is mounted if present,
 # so a public clone without that component still starts cleanly.
 for _module, _attr in (
@@ -88,8 +91,17 @@ for _module, _attr in (
 
 
 class ChatRequest(BaseModel):
+    """
+    text, and which conversation it belongs to. Without person fields this is the owner talking (the
+    personal-assistant setup, unchanged). A server that fronts many people sends who the caller is, as
+    verified by the integrator: either `contact` ({"phone"|"email"|"customer_id": ..., "name": ...}) or the
+    opaque `person_id` of someone created earlier. Both need the X-Kaki-Integrator-Key header. The
+    session belongs to that person from then on. See core/people.py.
+    """
     text: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
-    session_id: str = "default-session"
+    session_id: Optional[str] = Field(default=None, max_length=64)
+    person_id: Optional[str] = Field(default=None, max_length=64)
+    contact: Optional[dict] = None
 
 
 def _sse(payload: dict) -> str:
@@ -98,8 +110,11 @@ def _sse(payload: dict) -> str:
 
 @app.post("/api/stream_chat")
 async def stream_chat(req: ChatRequest, request: Request):
-    if not SESSION_ID_RE.match(req.session_id):
-        raise HTTPException(status_code=422, detail="Invalid session_id")
+    try:
+        person, session_id = engine.people.authorize(request.headers, person_id=req.person_id,
+                                                     contact=req.contact, session_id=req.session_id)
+    except PersonError as e:
+        raise HTTPException(status_code=e.status, detail=e.detail)
     text = req.text.strip()
     if not text:
         raise HTTPException(status_code=422, detail="Empty text")
@@ -114,7 +129,7 @@ async def stream_chat(req: ChatRequest, request: Request):
 
     async def sse_generator():
         async with _reply_slots:
-            events = pipeline.stream_reply(text, req.session_id, cancel)
+            events = pipeline.stream_reply(text, session_id, cancel)
             try:
                 async for ev in events:
                     if await request.is_disconnected():

@@ -91,6 +91,8 @@ def _defaults() -> dict:
         },
         # Emotion-gated plastic memory (memory/plastic_memory.py). None = use the environment / default.
         "memory": {"emotion_gated": None, "consolidate_minutes": None},
+        # Several people (core/people.py). None = environment / default.
+        "people": {"mood": None, "require_person": None, "retention_days": None},
         # What Kaki may spend per day (her compute need, emotion/needs.py). Set by the person only:
         # the engine reads it as a frozen Budget and nothing in Kaki can change it. None = environment.
         "budget": {"tokens_per_day": None, "usd_per_day": None, "tts_seconds_per_day": None},
@@ -259,6 +261,32 @@ class Settings:
             "resolver_per_hour": max(0, int(_env_float("KAKI_PLASTIC_RESOLVER_PER_HOUR", 30))),
         }
 
+    def people_config(self) -> dict:
+        """
+        Multiple people (core/people.py). `mood`: "global" (everyone shares Kaki's mood), "reset_per_conversation"
+        (every conversation with someone other than the owner starts calm and its mood is forgotten) or
+        "auto" (the default): reset whenever people other than the owner are talking to her, global for the
+        owner alone. `require_person`: refuse requests that name nobody (no fallback to the owner) -- turn this
+        on for a customer line, so an anonymous request can never land in the owner's memory.
+        """
+        with self._lock:
+            p = dict(self.data.get("people") or {})
+        mood = p.get("mood") or (get_env("KAKI_PEOPLE_MOOD") or "auto").strip().lower()
+        if mood not in ("auto", "global", "reset_per_conversation"):
+            print(f"[Settings] ignoring KAKI_PEOPLE_MOOD={mood!r}")
+            mood = "auto"
+        require = p.get("require_person")
+        if require is None:
+            require = _env_bool("KAKI_PEOPLE_REQUIRE")
+        days = p.get("retention_days")
+        if days is None:
+            days = _env_float("KAKI_PEOPLE_RETENTION_DAYS", 0)
+        tools = get_env("KAKI_PEOPLE_TOOLS")
+        tools = ["reminder_add", "reminder_list", "reminder_cancel"] if tools is None else [
+            t.strip() for t in tools.split(",") if t.strip()]
+        return {"mood": mood, "require_person": bool(require), "retention_days": max(0.0, float(days)),
+                "max_loaded": max(1, int(_env_float("KAKI_PEOPLE_MAX_LOADED", 64))), "tools": tools}
+
     def budget_config(self):
         """The person's daily budget as a frozen emotion.needs.Budget (read-only to the engine)."""
         from emotion.needs import Budget
@@ -376,6 +404,9 @@ class Settings:
             if "budget" in patch:
                 _update_budget(d["budget"], patch["budget"])
 
+            if "people" in patch:
+                _update_people(d["people"], patch["people"])
+
             changed = {k for k in d if d[k] != before.get(k)}
             if changed:
                 self._save()
@@ -405,6 +436,29 @@ def _update_memory(m: dict, patch):
             if not 1 <= value <= 24 * 60:
                 raise ValueError("memory.consolidate_minutes must be between 1 and 1440")
         m["consolidate_minutes"] = value
+
+
+def _update_people(p: dict, patch):
+    """Validate the "people" part of a settings patch. null restores the environment default."""
+    if not isinstance(patch, dict):
+        raise ValueError("people must be an object")
+    if "mood" in patch:
+        value = patch["mood"]
+        if value is not None and value not in ("auto", "global", "reset_per_conversation"):
+            raise ValueError("people.mood must be auto, global, reset_per_conversation or null")
+        p["mood"] = value
+    if "require_person" in patch:
+        value = patch["require_person"]
+        if value is not None and not isinstance(value, bool):
+            raise ValueError("people.require_person must be true, false or null")
+        p["require_person"] = value
+    if "retention_days" in patch:
+        value = patch["retention_days"]
+        if value is not None:
+            value = float(value)
+            if not 0 <= value <= 3650:
+                raise ValueError("people.retention_days must be between 0 (keep until erased) and 3650")
+        p["retention_days"] = value
 
 
 def _update_budget(b: dict, patch):

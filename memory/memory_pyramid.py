@@ -24,10 +24,15 @@ def mock_embed(text: str) -> List[float]:
     return embed(text)
 
 
+class PersonIsolationError(ValueError):
+    """Something tried to join memories of two different people."""
+
+
 class PyramidNode:
     def __init__(self, node_id: str, level: int, content: str, 
                  embedding: List[float], emotions: Dict[str, float], entities: Set[str]):
         self.node_id = node_id
+        self.person_id = ""         # stamped by MemoryGraph.add_node ("" = the single owner)
         self.level = level  # 0: Base Journal, 1: Branch Summary, 2: Apex Axiom, -1: Deep Archive
         self.content = content
         
@@ -71,12 +76,20 @@ class PyramidNode:
 
 
 class MemoryGraph:
-    def __init__(self):
+    """One person's memory pyramid. A graph never holds, links or merges nodes of another person:
+    multi-person mode (core/people.py) simply gives each person a graph of their own, and the guards
+    below make a mix-up an error instead of a leak."""
+
+    def __init__(self, person_id: str = ""):
+        self.person_id = person_id
         self.nodes: Dict[str, PyramidNode] = {}
         # Indexed by level for rapid targeted traversal
         self.levels: Dict[int, List[str]] = {-1: [], 0: [], 1: [], 2: []}
 
     def add_node(self, node: PyramidNode):
+        if node.person_id and node.person_id != self.person_id:
+            raise PersonIsolationError("a node of another person can't enter this memory graph")
+        node.person_id = self.person_id
         self.nodes[node.node_id] = node
         if node.level not in self.levels:
             self.levels[node.level] = []
@@ -376,6 +389,8 @@ class AxiomReconciler:
 
     def _execute_merge(self, old_axiom, new_axiom, merged_content):
         """Replaces the conflicting nodes with a unified axiom and rewires the graph."""
+        if old_axiom.person_id != new_axiom.person_id:
+            raise PersonIsolationError("axioms of different people are never merged")
         merged_id = f"lvl2_{uuid.uuid4().hex[:8]}"
         
         merged_node = PyramidNode(
@@ -558,6 +573,8 @@ class GeneticDreamEngine:
 
     def _forge_synapse(self, active_node, archived_node, chromosome):
         """Mathematically links the nodes based on the winning chromosome."""
+        if active_node.person_id != archived_node.person_id:
+            raise PersonIsolationError("dreaming never links memories of different people")
         if archived_node.node_id in self.graph.levels[-1]:
             self.graph.levels[-1].remove(archived_node.node_id)
         if 0 not in self.graph.levels:
