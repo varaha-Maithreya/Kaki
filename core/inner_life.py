@@ -58,6 +58,7 @@ class InnerLife:
         self.stats = TenureStats()
         self.last_sleep = clock()
         self._pending: Optional[dict] = None          # the last episode of help, awaiting the person's reaction
+        self._turn: dict = {"reward": 0.0, "tool_kind": None}   # what this turn has cost and achieved so far
         self._last_save = 0.0
         self._load()
         self._apply_genome()
@@ -165,8 +166,12 @@ class InnerLife:
                            "evidence": credited})
             # A message that is only a reaction ("thanks, that worked") isn't a new request for help.
             reaction_only = not tools and is_pure_feedback(user_text, kinds)
-            self._pending = None if reaction_only else {"kind": classify_help(user_text, tools), "reward": 0.0,
-                                                         "at": self.clock()}
+            turn, self._turn = self._turn, {"reward": 0.0, "tool_kind": None}
+            if reaction_only:
+                self._pending = None
+            else:
+                kind = classify_help(user_text, tools) if (tools or not turn["tool_kind"]) else turn["tool_kind"]
+                self._pending = {"kind": kind, "reward": turn["reward"], "at": self.clock()}
 
             flags = constitution.screen_reply(reply) if reply else []
             if reply and is_why_question(user_text) and claims_certainty(reply):
@@ -194,10 +199,10 @@ class InnerLife:
             r = self._observe("tool_success" if ok else "tool_failure")
             self.stats.successes += int(bool(ok))
             self.stats.failures += int(not ok)
-            if self._pending is not None:
-                self._pending["reward"] += r
-                if tool:
-                    self._pending["kind"] = classify_help("", [tool])
+            # Belongs to the reply being written now, not to the previous episode awaiting feedback.
+            self._turn["reward"] += r
+            if tool:
+                self._turn["tool_kind"] = classify_help("", [tool])
             return r
 
     def observe_prediction(self, topic_text: str, error: float) -> float:
@@ -211,14 +216,17 @@ class InnerLife:
         with self._lock:
             return self._observe("contradiction_against")
 
-    def record_usage(self, tokens_in: float = 0, tokens_out: float = 0, tts_seconds: float = 0) -> float:
-        """Real resource use. -> the (usually negative) reward of spending it."""
+    def record_usage(self, tokens_in: float = 0, tokens_out: float = 0, tts_seconds: float = 0,
+                     background: bool = False) -> float:
+        """Real resource use. -> the (usually negative) reward of spending it. It counts against the
+        reply being written this turn (credited when that episode ends), unless it is `background`
+        work that isn't part of any reply."""
         with self._lock:
             before = self.drives.drive()
             self.drives.meter.record(tokens_in, tokens_out, tts_seconds)
             r = self.drives.usage_changed(before) if self.drives_enabled else 0.0
-            if self._pending is not None:
-                self._pending["reward"] += r
+            if not background:
+                self._turn["reward"] += r
             self.stats.sample_overage(self.drives.pressure())
             return r
 
