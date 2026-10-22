@@ -20,6 +20,11 @@ Voice is never treated as approval: any nearby audio (a TV, a recording) could s
 
 Arguments come from the model, which may be steered by prompt injection in anything it has read, so
 every handler validates its own inputs and the registry checks them against the JSON schema first.
+
+Above approval sits Kaki's constitution (core/constitution.py): `guard(tool_name, args)` runs before
+the approval gate, after prepare() (so drafted code is checked too) and again before an approved
+action runs. A call that reaches for Kaki's own project directory, data, settings, keys, process or
+local server is refused, and no approval or auto_approve entry can override that.
 """
 
 import fnmatch
@@ -169,10 +174,39 @@ class ApprovalGate:
             return self._pending.pop(pending_id, None)
 
 
+def _constitution_guard(tool_name: str, args: dict) -> Optional[str]:
+    from core.constitution import check_tool_call
+    return check_tool_call(tool_name, args)
+
+
 class ToolRegistry:
-    def __init__(self):
+    def __init__(self, guard: Optional[Callable[[str, dict], Optional[str]]] = None):
         self._tools: "OrderedDict[str, Tool]" = OrderedDict()
         self._lock = threading.RLock()
+        # The constitution's veto. An extra guard can be added, but the constitution always runs.
+        self._extra_guard = guard
+        # callback(tool_name, ToolResult) after every call that ran or was refused (Kaki's competence).
+        self.listeners: List[Callable[[str, "ToolResult"], None]] = []
+
+    def _guard(self, name: str, args: dict) -> Optional[ToolResult]:
+        for check in (_constitution_guard, self._extra_guard):
+            if check is None:
+                continue
+            try:
+                reason = check(name, args)
+            except Exception as e:                      # a broken guard fails closed
+                reason = f"Refused: the safety check failed ({e!r})."
+            if reason:
+                return ToolResult(False, reason, tool=name, denied=True)
+        return None
+
+    def _notify(self, name: str, result: "ToolResult") -> "ToolResult":
+        for cb in list(self.listeners):
+            try:
+                cb(name, result)
+            except Exception as e:
+                print(f"[Tools] result listener failed: {e!r}")
+        return result
 
     def register(self, tool: Tool, replace: bool = False) -> Tool:
         with self._lock:
@@ -224,6 +258,9 @@ class ToolRegistry:
         problem = validate_args(tool.parameters, args)
         if problem:
             return ToolResult(False, f"Bad arguments for {name}: {problem}", tool=name)
+        refused = self._guard(name, args)
+        if refused:
+            return self._notify(name, refused)
 
         if tool.prepare:
             try:
@@ -233,6 +270,9 @@ class ToolRegistry:
             except Exception as e:
                 print(f"[Tools] {name} prepare failed: {e!r}")
                 return ToolResult(False, f"{name} couldn't get ready: {e}", tool=name)
+            refused = self._guard(name, args)          # what prepare() added (e.g. drafted code)
+            if refused:
+                return self._notify(name, refused)
 
         if tool.requires_approval:
             gate = gate or ApprovalGate(queue=False)
@@ -262,9 +302,15 @@ class ToolRegistry:
         tool = self.get(action.tool)
         if tool is None:
             return ToolResult(False, f"The tool '{action.tool}' is no longer available.", tool=action.tool)
+        refused = self._guard(tool.name, action.args)    # approval never overrides the constitution
+        if refused:
+            return self._notify(tool.name, refused)
         return self._run(tool, action.args)
 
     def _run(self, tool: Tool, args: dict) -> ToolResult:
+        return self._notify(tool.name, self._call(tool, args))
+
+    def _call(self, tool: Tool, args: dict) -> ToolResult:
         try:
             out = tool.handler(args)
         except ToolError as e:
