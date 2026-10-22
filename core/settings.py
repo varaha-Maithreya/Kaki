@@ -1,5 +1,5 @@
 """
-Settings chosen in the GUI (brain provider, keys, where the voice runs), saved to kaki_settings.json.
+Settings chosen in the GUI (brain provider, keys, where the voice runs, tools), saved to kaki_settings.json.
 
 Precedence: values saved from the GUI win; empty values fall back to environment variables / .env,
 so headless setups (Docker, CI, the old .env workflow) keep working. Secrets never leave this
@@ -9,6 +9,7 @@ process in full: the browser only ever sees a masked hint.
 import copy
 import json
 import os
+import re
 import threading
 from typing import Optional
 
@@ -18,6 +19,8 @@ from core.llm import CHAT_PROVIDERS, PROVIDERS, LLMConfig
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 VOICE_MODES = ("local", "remote", "browser")
 MAX_STR = 4096
+AUTO_APPROVE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}(:\S{1,128})?$")
+MAX_MCP_SERVERS = 20
 
 
 def _default_path() -> str:
@@ -77,7 +80,36 @@ def _defaults() -> dict:
             "worker_token": "",
             "hf_token": "",
         },
+        # Empty values fall back to the environment (see tool_config()).
+        "tools": {
+            "auto_approve": [],                   # tool names (or "tool:pattern") that skip approval
+            "homeassistant": {"url": "", "token": ""},
+            "mqtt": {"host": "", "port": 0, "username": "", "password": "", "tls": False},
+            "ros2": {"enabled": False},
+            "calendar": {"url": "", "username": "", "password": "", "calendar": ""},
+            "mcp_servers": [],
+        },
     }
+
+
+def _env_bool(name: str) -> bool:
+    return (get_env(name) or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _env_mcp_servers() -> list:
+    """KAKI_MCP_SERVERS: a JSON list of servers, or the path of a JSON file holding one."""
+    raw = (get_env("KAKI_MCP_SERVERS") or "").strip()
+    if not raw:
+        return []
+    try:
+        if not raw.startswith("["):
+            with open(raw, "r", encoding="utf-8") as f:
+                raw = f.read()
+        servers = json.loads(raw)
+        return servers if isinstance(servers, list) else []
+    except (OSError, ValueError) as e:
+        print(f"[Settings] ignoring KAKI_MCP_SERVERS: {e}")
+        return []
 
 
 class Settings:
@@ -162,10 +194,47 @@ class Settings:
         pid = brain if brain in CHAT_PROVIDERS else self.data["brain"].get("helper", "")
         return self.llm_config(pid) if pid in CHAT_PROVIDERS else None
 
+    def tool_config(self) -> dict:
+        """Tool settings with environment fallbacks filled in. Contains secrets: server-side only."""
+        with self._lock:
+            t = copy.deepcopy(self.data["tools"])
+        ha, mq, cal = t["homeassistant"], t["mqtt"], t["calendar"]
+        ha["url"] = ha["url"] or get_env("HA_URL", "")
+        ha["token"] = ha["token"] or get_env("HA_TOKEN", "")
+        mq["host"] = mq["host"] or get_env("MQTT_HOST", "")
+        try:
+            mq["port"] = int(mq["port"] or get_env("MQTT_PORT", "0") or 0)
+        except ValueError:
+            mq["port"] = 0
+        mq["username"] = mq["username"] or get_env("MQTT_USERNAME", "")
+        mq["password"] = mq["password"] or get_env("MQTT_PASSWORD", "")
+        mq["tls"] = bool(mq["tls"]) or _env_bool("MQTT_TLS")
+        t["ros2"]["enabled"] = bool(t["ros2"]["enabled"]) or _env_bool("KAKI_ENABLE_ROS2")
+        cal["url"] = cal["url"] or get_env("CALDAV_URL", "")
+        cal["username"] = cal["username"] or get_env("CALDAV_USERNAME", "")
+        cal["password"] = cal["password"] or get_env("CALDAV_PASSWORD", "")
+        cal["calendar"] = cal["calendar"] or get_env("CALDAV_CALENDAR", "")
+        env_auto = [a.strip() for a in (get_env("KAKI_TOOLS_AUTO_APPROVE") or "").split(",") if a.strip()]
+        t["auto_approve"] = list(dict.fromkeys(list(t["auto_approve"]) + env_auto))
+        names = {str(m.get("name")) for m in t["mcp_servers"] if isinstance(m, dict)}
+        t["mcp_servers"] = list(t["mcp_servers"]) + [m for m in _env_mcp_servers()
+                                                     if isinstance(m, dict) and str(m.get("name")) not in names]
+        t["code_exec"] = get_env("KAKI_ENABLE_CODE_EXEC") == "1"
+        return t
+
     def public(self) -> dict:
         """What the browser may see: everything except secrets, which become masked hints."""
         with self._lock:
             d = copy.deepcopy(self.data)
+        tc = self.tool_config()
+        d["tools"]["homeassistant"]["token"] = _mask(tc["homeassistant"]["token"])
+        d["tools"]["homeassistant"]["url"] = tc["homeassistant"]["url"]
+        d["tools"]["mqtt"]["password"] = _mask(tc["mqtt"]["password"])
+        d["tools"]["calendar"]["password"] = _mask(tc["calendar"]["password"])
+        for server in d["tools"]["mcp_servers"]:
+            for key in ("env", "headers"):
+                if isinstance(server.get(key), dict):
+                    server[key] = {k: _mask(v) for k, v in server[key].items()}
         for pid, p in d["providers"].items():
             p["api_key"] = _mask(self.api_key(pid))
         voice = self.voice
@@ -228,10 +297,83 @@ class Settings:
                 if voice.get(secret) is not None:
                     d["voice"][secret] = str(voice[secret]).strip()[:MAX_STR]
 
+            if "tools" in patch:
+                _update_tools(d["tools"], patch["tools"])
+
             changed = {k for k in d if d[k] != before.get(k)}
             if changed:
                 self._save()
             return {"changed": sorted(changed)}
+
+
+def _short_str(value, limit: int = 256) -> str:
+    value = str(value or "").strip()
+    if len(value) > limit or any(c in value for c in "\r\n\x00"):
+        raise ValueError("Text settings must be one line and not too long")
+    return value
+
+
+def _update_tools(t: dict, patch):
+    """Validate and apply the "tools" part of a settings patch (secrets: None keeps, "" clears)."""
+    if not isinstance(patch, dict):
+        raise ValueError("tools must be an object")
+    if "auto_approve" in patch:
+        items = patch["auto_approve"] or []
+        if not isinstance(items, list) or not all(isinstance(i, str) and AUTO_APPROVE_RE.match(i.strip()) for i in items):
+            raise ValueError("auto_approve must be a list of tool names, optionally 'tool:pattern'")
+        t["auto_approve"] = [i.strip() for i in items]
+
+    ha = patch.get("homeassistant") or {}
+    if "url" in ha:
+        t["homeassistant"]["url"] = _clean_url(ha["url"])
+    if ha.get("token") is not None:
+        t["homeassistant"]["token"] = str(ha["token"]).strip()[:MAX_STR]
+
+    mq = patch.get("mqtt") or {}
+    if "host" in mq:
+        host = _short_str(mq["host"])
+        if "://" in host or "/" in host:
+            raise ValueError("The MQTT host is a name or IP address, without mqtt:// or a path")
+        t["mqtt"]["host"] = host
+    if "port" in mq:
+        port = int(mq["port"] or 0)
+        if not 0 <= port <= 65535:
+            raise ValueError("The MQTT port must be between 1 and 65535")
+        t["mqtt"]["port"] = port
+    if "username" in mq:
+        t["mqtt"]["username"] = _short_str(mq["username"])
+    if mq.get("password") is not None:
+        t["mqtt"]["password"] = str(mq["password"])[:MAX_STR]
+    if "tls" in mq:
+        t["mqtt"]["tls"] = bool(mq["tls"])
+
+    ros = patch.get("ros2") or {}
+    if "enabled" in ros:
+        t["ros2"]["enabled"] = bool(ros["enabled"])
+
+    cal = patch.get("calendar") or {}
+    if "url" in cal:
+        t["calendar"]["url"] = _clean_url(cal["url"])
+    for key in ("username", "calendar"):
+        if key in cal:
+            t["calendar"][key] = _short_str(cal[key])
+    if cal.get("password") is not None:
+        t["calendar"]["password"] = str(cal["password"])[:MAX_STR]
+
+    if "mcp_servers" in patch:
+        from tools.mcp_client import validate_server_config
+
+        servers = patch["mcp_servers"] or []
+        if not isinstance(servers, list) or len(servers) > MAX_MCP_SERVERS:
+            raise ValueError(f"mcp_servers must be a list of at most {MAX_MCP_SERVERS} servers")
+        cleaned, names = [], set()
+        for server in servers:
+            c = validate_server_config(server)
+            if c["name"] in names:
+                raise ValueError(f"Two MCP servers are called '{c['name']}'")
+            names.add(c["name"])
+            cleaned.append({k: v for k, v in c.items() if v not in (None, "", [], {}) or k in ("enabled",)})
+        t["mcp_servers"] = cleaned
 
 
 def normalize_worker_url(value) -> str:

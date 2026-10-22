@@ -5,18 +5,24 @@ import uuid
 import random
 from typing import List, Dict, Set
 
+from memory.embeddings import embed
+
+
 def cosine_similarity(v1: List[float], v2: List[float]) -> float:
     """Helper to calculate semantic closeness between two embeddings."""
+    if len(v1) != len(v2):
+        return 0.0          # vectors from different embedding backends aren't comparable
     dot = sum(a * b for a, b in zip(v1, v2))
     mag = math.sqrt(sum(a * a for a in v1)) * math.sqrt(sum(b * b for b in v2))
     return dot / mag if mag else 0.0
 
+
 def mock_embed(text: str) -> List[float]:
-    """Generates a pseudo-random embedding for prototype purposes.
-    Replace with sentence-transformers or OpenAI embeddings in production.
-    """
-    random.seed(hash(text))
-    return [random.uniform(-1.0, 1.0) for _ in range(128)]
+    """Deprecated alias kept for old callers: now a real (or deterministic fallback) embedding.
+    The old version seeded random vectors with Python's per-process randomized hash(), so the same
+    text got a different vector after every restart and retrieval was meaningless."""
+    return embed(text)
+
 
 class PyramidNode:
     def __init__(self, node_id: str, level: int, content: str, 
@@ -230,13 +236,13 @@ class MemoryConsolidator:
             data = json.loads(raw)
             
             new_id = f"lvl1_{uuid.uuid4().hex[:8]}"
-            mock_embedding = mock_embed(data["summary"])
+            summary_embedding = embed(data["summary"])
             
             level_1_node = PyramidNode(
                 node_id=new_id,
                 level=1,
                 content=data["summary"],
-                embedding=mock_embedding,
+                embedding=summary_embedding,
                 emotions=data["dominant_emotions"],
                 entities=set(data.get("entities", []))
             )
@@ -278,13 +284,13 @@ class MemoryConsolidator:
             data = json.loads(raw)
             
             new_id = f"lvl2_{uuid.uuid4().hex[:8]}"
-            mock_embedding = mock_embed(data["axiom"])
+            axiom_embedding = embed(data["axiom"])
             
             level_2_node = PyramidNode(
                 node_id=new_id,
                 level=2,
                 content=data["axiom"],
-                embedding=mock_embedding,
+                embedding=axiom_embedding,
                 emotions=data.get("baseline_emotion", {}),
                 entities=set(data.get("entities", []))
             )

@@ -5,7 +5,8 @@ Brains: what decides the words Kaki says. The voice pipeline only needs two meth
     remember(session_id, user_text, spoken)  -> record what was actually delivered
 
 LLMBrain talks to any chat model (Ollama, Gemini, OpenAI, Claude, Groq ...) with Kaki's persona
-prompt. CrmBrain hands the whole turn to the CRM eve agent, which owns persona, memory and tools.
+prompt, and can use Kaki's tools (tools/) in the same streamed pass when the model supports native
+tool calling. CrmBrain hands the whole turn to the CRM eve agent, which owns persona, memory and tools.
 """
 
 import threading
@@ -14,7 +15,7 @@ from typing import Optional
 
 from core.chunker import SentenceChunker
 from core.config import require_env
-from core.llm import LLMConfig, stream_chat
+from core.llm import LLMConfig
 
 MAX_SESSIONS = 100
 MAX_TURNS = 16          # exchanges of history kept per conversation
@@ -47,10 +48,12 @@ clips, start that reply with [long]. Use it deliberately -- most replies should 
 class LLMBrain:
     kind = "llm"
 
-    def __init__(self, cfg: LLMConfig, system_prompt: Optional[str] = None):
+    def __init__(self, cfg: LLMConfig, system_prompt: Optional[str] = None, toolbox=None):
+        """toolbox: optional callable -> (ToolRegistry, ApprovalGate), read on every turn."""
         cfg.check()
         self.cfg = cfg
         self.system_prompt = system_prompt or DEFAULT_SYSTEM_PROMPT
+        self.toolbox = toolbox
         self._sessions: "OrderedDict[str, list]" = OrderedDict()
         self._lock = threading.Lock()
 
@@ -66,8 +69,10 @@ class LLMBrain:
             history = list(self._sessions.get(session_id, ()))
             system = self.system_prompt
         messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": user_text}]
+        from core.agent import stream_with_tools
+        registry, gate = self.toolbox() if self.toolbox else (None, None)
         chunker = SentenceChunker()
-        for delta in stream_chat(self.cfg, messages, cancel=cancel):
+        for delta in stream_with_tools(self.cfg, messages, registry, gate, cancel=cancel):
             yield from chunker.push(delta)
         yield from chunker.flush()
 
@@ -142,11 +147,12 @@ class CrmBrain:
         pass  # the agent's durable session already holds the conversation
 
 
-def build_brain(settings, system_prompt: Optional[str] = None):
-    """The brain the settings ask for. Raises LLMError / RuntimeError with a friendly message."""
+def build_brain(settings, system_prompt: Optional[str] = None, toolbox=None):
+    """The brain the settings ask for. Raises LLMError / RuntimeError with a friendly message.
+    The CRM agent owns its own tools, so `toolbox` only applies to LLMBrain."""
     provider = settings.brain_provider
     if provider == "crm":
         cfg = settings.llm_config("crm")
         # An unset URL lets the client fall back to CRM_AGENT_URL, then the default port.
         return CrmBrain(base_url=cfg.base_url or None, secret=cfg.api_key or None, system_prompt=system_prompt)
-    return LLMBrain(settings.llm_config(provider), system_prompt)
+    return LLMBrain(settings.llm_config(provider), system_prompt, toolbox=toolbox)

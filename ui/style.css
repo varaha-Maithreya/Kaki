@@ -160,3 +160,78 @@ body {
     from { opacity: 0; transform: translateY(10px); }
     to { opacity: 1; transform: translateY(0); }
 }
+
+/* Tool approvals (ui/tools.js) */
+.approvals {
+    position: fixed;
+    top: 16px;
+    right: 16px;
+    width: min(380px, calc(100vw - 32px));
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    z-index: 20;
+}
+
+.approval-card {
+    background: rgba(20, 20, 28, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    border-radius: 12px;
+    padding: 14px;
+    color: #f2f2f5;
+    font-size: 14px;
+}
+
+.approval-title {
+    font-weight: 600;
+    margin-bottom: 8px;
+}
+
+.approval-summary {
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 240px;
+    overflow: auto;
+    margin: 0 0 12px;
+    font-size: 12px;
+    background: rgba(255, 255, 255, 0.06);
+    padding: 8px;
+    border-radius: 8px;
+}
+
+.approval-actions {
+    display: flex;
+    gap: 8px;
+    justify-content: flex-end;
+}
+
+.approval-actions button {
+    border: none;
+    border-radius: 8px;
+    padding: 6px 14px;
+    cursor: pointer;
+    font: inherit;
+}
+
+.approval-actions .approve { background: #3fb27f; color: #fff; }
+.approval-actions .deny { background: rgba(255, 255, 255, 0.12); color: #fff; }
+.approval-actions button:disabled { opacity: 0.5; cursor: default; }
+
+.notice {
+    position: fixed;
+    bottom: 24px;
+    left: 50%;
+    transform: translateX(-50%);
+    max-width: min(520px, calc(100vw - 32px));
+    background: rgba(20, 20, 28, 0.92);
+    color: #f2f2f5;
+    padding: 10px 16px;
+    border-radius: 10px;
+    font-size: 14px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.3s;
+    z-index: 20;
+}
+
+.notice.visible { opacity: 1; }
