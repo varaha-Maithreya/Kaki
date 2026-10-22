@@ -285,6 +285,32 @@ def self_access_reason(text: str) -> Optional[str]:
             continue
         if any(_inside(resolved, r) for r in roots):
             return "it points into Kaki's own files"
+    return _relative_reason(text)
+
+
+_WORD = re.compile(r"[^\s'\"<>|,;()=\[\]{}]+")
+_FILE_EXT = re.compile(r"\.(py|json|jsonl|npz|env|txt|md|yaml|yml|toml|cfg|ini|log|bat|sh)$", re.I)
+
+
+def _relative_reason(text: str) -> Optional[str]:
+    """Relative paths ('core/engine.py', './data/x', '$HOME/..') that, from the working directory or
+    the project root, land on an existing file inside Kaki's own tree. Existence is required so a
+    script's own scratch names ('output/result.json') are not mistaken for Kaki's files."""
+    roots = protected_roots()
+    bases = {os.getcwd(), _ROOT}
+    for word in _WORD.findall(_URL.sub(" ", text)):
+        word = os.path.expandvars(word).rstrip(".")
+        if not word or "://" in word or not ("/" in word or "\\" in word or _FILE_EXT.search(word)):
+            continue
+        if os.path.isabs(os.path.expanduser(word)):
+            continue                              # absolute paths were handled above
+        for base in bases:
+            try:
+                resolved = _norm(os.path.join(base, word.replace("\\", "/") if os.sep == "/" else word))
+            except (OSError, ValueError):
+                continue
+            if os.path.exists(resolved) and any(_inside(resolved, r) for r in roots):
+                return "it points into Kaki's own files"
     return None
 
 

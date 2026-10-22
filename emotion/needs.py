@@ -441,6 +441,29 @@ def detect_feedback(text: str) -> List[str]:
     return kinds
 
 
+_FILLER = set("""a an the and so very really much lot lots again you kaki it that this is was great awesome nice
+good lovely wonderful amazing perfect super brilliant cool wow ok okay oh yes yeah yep for your help helping
+helped works worked working all of to me my i'm im thx ty thanks thank""".split())
+_REQUEST_CUE = re.compile(r"\?|\b(can|could|would|will|please|now|also|next|another|then|but|however|remind|"
+                          r"show|tell|give|make|write|fix|find|check|send|set|turn|what|why|how|when|where|who|"
+                          r"let'?s|need|want)\b", re.I)
+
+
+def is_pure_feedback(text: str, kinds: Optional[List[str]] = None) -> bool:
+    """True when a message only reacts to the last reply with thanks or acceptance ("thanks, that
+    helps a lot") and asks for nothing new: it closes the previous episode of help and must not open
+    another. A request riding along ("thanks! now remind me at 5"), a question, a correction or
+    frustration (a retry is expected) all make it a new episode."""
+    kinds = detect_feedback(text) if kinds is None else kinds
+    if not kinds or any(k not in ("thanks", "help_accepted") for k in kinds):
+        return False
+    rest = _ACCEPTED.sub(" ", _THANKS.sub(" ", text or ""))
+    if _REQUEST_CUE.search(rest):
+        return False
+    words = [w for w in re.findall(r"[^\W\d_]+(?:'[a-z]+)?", rest.lower()) if w not in _FILLER]
+    return len(words) <= 3
+
+
 _STOP = set("""a an the and or but if then so to of in on at for with from by about into over after before
 is are was were be been being am do does did done have has had i you he she it we they me him her us them my
 your his its our their this that these those what which who whom whose when where why how can could would
