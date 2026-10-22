@@ -1,0 +1,16 @@
+Kaki
+Copyright 2026 Varaha Doddi (https://github.com/varaha-Maithreya)
+
+This repository is dual-licensed by directory:
+
+  * Everything outside the enterprise/ directory is licensed under the
+    Apache License, Version 2.0 (see LICENSE).
+
+  * The enterprise/ directory (CRM and customer-service integration) is
+    licensed under the GNU Affero General Public License, version 3
+    (see enterprise/LICENSE), or alternatively under a separate commercial
+    licence from the copyright holder (see enterprise/COMMERCIAL.md).
+
+Third-party components keep their own licences, including:
+  * sesame/csm-1b (Apache 2.0), used for speech synthesis
+  * trycompai/crm (MIT), linked as a git submodule under enterprise/crm/agent

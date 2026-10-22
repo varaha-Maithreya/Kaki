@@ -574,3 +574,13 @@ python -m pytest tests/
 Tests that need the GPU stack (torch, soundfile, CSM-1B) are skipped automatically when those
 packages aren't installed. The tool tests mock Home Assistant, MQTT, ROS 2, CalDAV and the MCP SDK;
 one MCP test runs a real stdio server when the `mcp` package is installed.
+
+## License
+
+Kaki is dual-licensed by directory:
+
+- **Everything outside `enterprise/`**: [Apache License 2.0](LICENSE).
+- **`enterprise/`** (CRM and customer-service integration): [GNU AGPL v3](enterprise/LICENSE), or a
+  [commercial licence](enterprise/COMMERCIAL.md) from the copyright holder.
+
+See [NOTICE](NOTICE) for details and third-party components.

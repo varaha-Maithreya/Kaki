@@ -77,4 +77,4 @@ message and everything else keeps working.
 
 ## Licence
 
-This folder may be offered under a separate commercial licence; until a licence is chosen, see the repository root.
+This folder is licensed under the GNU AGPL v3 (see [LICENSE](LICENSE)), or alternatively under a commercial licence from the copyright holder (see [COMMERCIAL.md](COMMERCIAL.md)). The rest of the repository is Apache 2.0.

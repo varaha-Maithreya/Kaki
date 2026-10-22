@@ -13,7 +13,7 @@
 
 ## Prerequisites
 
-- [ ] Open-source the repo (licence choice: AGPL core suggested; check secrets in history first).
+- [ ] Open-source the repo (licences added: Apache 2.0 core, AGPL v3 or commercial for enterprise/; history scanned for secrets).
 - [ ] 2–3 minute video: conversation with emotion, a reminder/appointment concern, a light switched with approval, two callers isolated.
 - [ ] One-command setup and a short evaluation (latency, a small memory benchmark, a few user ratings).
 - [ ] Verify the CRM attributes claim name against a running CRM (`CRM_ATTRIBUTES_CLAIM`, see `enterprise/README.md`).
