@@ -369,7 +369,7 @@ def test_without_a_person_everything_is_exactly_the_owners_path(rig):
     assert "<CALLER>" not in prompt and "RELATIONSHIP" not in prompt
     assert rig.last_registry is e.tools                                            # the owner's own registry, untouched
     assert "default-session" in rig.brain._sessions and not any(isinstance(k, tuple) for k in rig.brain._sessions)
-    assert len(e.memory_hook().memory) == 1 and e.people.loaded() == []           # no person scope was ever created
+    assert len([t for t in e.memory_hook().memory.traces if t.source != "origin"]) == 1 and e.people.loaded() == []   # no person scope was ever created
     assert not os.path.exists(e.people.store.root) or os.listdir(e.people.store.root) == []
     again = rig.say("default-session", "Where do I keep my spare key under the flowerpot?")
     assert "third flowerpot" in again

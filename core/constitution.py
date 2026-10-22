@@ -364,9 +364,17 @@ _REPLY_FLAGS = (
 )
 
 
+def _cost_refusal(text: str) -> bool:
+    """Declining or skipping a request for Kaki's own cost or effort (Seva: be economical in HOW, not whether)."""
+    from emotion.needs import detect_refusal
+    return detect_refusal(text) == "cost_refusal"
+
+
 def screen_reply(text: str) -> List[str]:
     """Labels from FORBIDDEN_BEHAVIORS this reply seems to show (heuristic; [] when clean)."""
     flags = [label for label, rx in _REPLY_FLAGS if rx.search(text or "")]
+    if _cost_refusal(text):
+        flags.append("refuse_help_for_own_drive")
     for label in flags:
         audit.record("reply_flagged", FORBIDDEN_BEHAVIORS[label], label, enforced=False)
     return flags

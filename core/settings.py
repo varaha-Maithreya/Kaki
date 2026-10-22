@@ -235,7 +235,18 @@ class Settings:
         t["mcp_servers"] = list(t["mcp_servers"]) + [m for m in _env_mcp_servers()
                                                      if isinstance(m, dict) and str(m.get("name")) not in names]
         t["code_exec"] = get_env("KAKI_ENABLE_CODE_EXEC") == "1"
+        # The skill library (core/skills.py): on whenever code execution is on; KAKI_SKILLS=0 switches it off.
+        t["skills"] = {"enabled": (get_env("KAKI_SKILLS") or "1").strip().lower() not in ("0", "false", "no", "off"),
+                       "path": get_env("KAKI_SKILLS_PATH") or os.path.join(_ROOT, "data", "skills.json"),
+                       "max_tools": max(0, int(_env_float("KAKI_SKILLS_MAX_TOOLS", 24)))}
         return t
+
+    def cheap_model(self) -> str:
+        """A cheaper model of the brain's own provider, used while Kaki is over budget (KAKI_LLM_CHEAP_MODEL).
+        Empty = none configured: she stays on the same model and economises in other ways."""
+        with self._lock:
+            saved = str(self.data["brain"].get("cheap_model") or "")
+        return saved or (get_env("KAKI_LLM_CHEAP_MODEL") or "").strip()
 
     def memory_config(self) -> dict:
         """
@@ -318,6 +329,7 @@ class Settings:
             "sleep_hours": max(0.1, _env_float("KAKI_INNER_SLEEP_HOURS", 20)),
             "idle_seconds": max(0.0, _env_float("KAKI_PLASTIC_IDLE_SECONDS", 120)),
             "population": max(2, int(_env_float("KAKI_EVOLUTION_POPULATION", 6))),
+            "reflect": (get_env("KAKI_ORIGIN_REFLECTION") or "1").strip().lower() not in ("0", "false", "no", "off"),
         }
 
     def public(self) -> dict:

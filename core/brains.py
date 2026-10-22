@@ -14,6 +14,7 @@ And an inner life (core/inner_life.py): the constitution, felt urges and purpose
 prompt (words only, never numbers), and each finished turn feeds Kaki's drives.
 """
 
+import dataclasses
 import threading
 from collections import OrderedDict
 from typing import Optional
@@ -56,7 +57,7 @@ class LLMBrain:
     kind = "llm"
 
     def __init__(self, cfg: LLMConfig, system_prompt: Optional[str] = None, toolbox=None, memory=None, inner=None,
-                 people=None):
+                 people=None, cheap_model: str = ""):
         """toolbox: optional callable -> (ToolRegistry, ApprovalGate), read on every turn.
         memory: optional callable -> EmotionGatedMemory or None (None = feature off), read on every turn.
         inner: optional callable -> InnerLife. Without one, the constitution is still added to the prompt.
@@ -66,6 +67,7 @@ class LLMBrain:
         cfg.check()
         self.people = people
         self.cfg = cfg
+        self.cheap_model = cheap_model or ""      # a cheaper model of the same provider, used while over budget
         self.system_prompt = system_prompt or DEFAULT_SYSTEM_PROMPT
         self.toolbox = toolbox
         self.memory = memory
@@ -83,6 +85,19 @@ class LLMBrain:
 
     def _person(self, session_id):
         return self.people.person_for_session(session_id) if self.people is not None else OWNER
+
+    def _turn_cfg(self) -> LLMConfig:
+        """While Kaki is over her budget she answers on the cheaper model, if one is configured. This changes
+        HOW she helps, never WHETHER: the reply is still written, in full."""
+        if not self.cheap_model:
+            return self.cfg
+        inner = self._inner()
+        try:
+            if inner is not None and inner.frugal_plan().get("cheap_model"):
+                return dataclasses.replace(self.cfg, model=self.cheap_model)
+        except Exception as e:
+            print(f"[Brain] frugal plan unavailable: {e!r}")
+        return self.cfg
 
     def sentences(self, user_text, session_id, cancel):
         person = self._person(session_id)
@@ -104,7 +119,7 @@ class LLMBrain:
             self._turn_tools.clear()
         used = self._turn_tools[session_id] = []
         chunker = SentenceChunker()
-        for delta in stream_with_tools(self.cfg, messages, registry, gate, cancel=cancel,
+        for delta in stream_with_tools(self._turn_cfg(), messages, registry, gate, cancel=cancel,
                                        on_result=lambda call, result: used.append(call.name)):
             yield from chunker.push(delta)
         yield from chunker.flush()
@@ -148,7 +163,7 @@ class LLMBrain:
         chunker = SentenceChunker()
         token = current_scope.set(scope)
         try:
-            for delta in stream_with_tools(self.cfg, messages, registry, gate, cancel=cancel,
+            for delta in stream_with_tools(self._turn_cfg(), messages, registry, gate, cancel=cancel,
                                            on_result=lambda call, result: used.append(call.name)):
                 yield from chunker.push(delta)
             yield from chunker.flush()
@@ -331,7 +346,9 @@ class CrmBrain:
             if key in self._fresh:
                 # The constitution travels with every new agent session, before any persona brief.
                 from core.constitution import prompt_block
-                brief = prompt_block() + (f"\n\n{self._brief}" if self._brief else "")
+                from core.identity import core_block
+                brief = (prompt_block() + "\n\n" + core_block(multi_person=not person.is_owner)
+                         + (f"\n\n{self._brief}" if self._brief else ""))
                 if not person.is_owner:
                     brief += f"\n\n{caller_context_line(person)}"
             self._fresh.discard(key)
@@ -374,4 +391,4 @@ def build_brain(settings, system_prompt: Optional[str] = None, toolbox=None, mem
         return CrmBrain(base_url=cfg.base_url or None, secret=cfg.api_key or None, system_prompt=system_prompt,
                         people=people)
     return LLMBrain(settings.llm_config(provider), system_prompt, toolbox=toolbox, memory=memory, inner=inner,
-                    people=people)
+                    people=people, cheap_model=settings.cheap_model())

@@ -479,6 +479,28 @@ class PlasticMemory:
             return self._commit(text, key, code, kv, vv, m, candidate, verdict, valence, arousal, surprise,
                                 source, pyramid_id, reinforce, now, goal=(goal_relevance, event_time))
 
+    def seed(self, text: str, key: str, valence: float = 0.0, arousal: float = 0.0, goal_relevance: float = 0.0,
+             source: str = "origin", viscosity: float = 6.0) -> Optional[str]:
+        """
+        Plant a core memory that was not learned from a conversation (Kaki's origin story, core/identity.py)
+        and make it hold: encoded with the given feeling, then hardened so it decays slowly and is among the
+        last to be evicted. Idempotent: a memory with the same `key` and `source` is left alone. -> trace id.
+        """
+        with self._lock:
+            for tr in self.traces:
+                if tr.key == " ".join(str(key).split())[:MAX_TEXT] and tr.source == source:
+                    return tr.id
+        res = self.write(text, valence=valence, arousal=arousal, surprise=0.0, key=key, source=source,
+                         reinforce=False, resolve=False, goal_relevance=0.0)
+        if res is None:
+            return None
+        with self._lock:
+            tr = self.get(res.id)
+            if tr is not None:
+                self._harden(tr, max(0.0, float(viscosity)))
+                self._save_if_auto()
+        return res.id
+
     def _match(self, code, vv, keyed: bool) -> dict:
         """Overlap with every trace; the exact restatement (if any) and the best live candidate."""
         c = self.cfg

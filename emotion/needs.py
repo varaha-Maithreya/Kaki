@@ -29,6 +29,14 @@ D = sum(weight_i x deficit_i^2), and the REWARD of anything is the drive it remo
 D_after (homeostatic reinforcement learning, Keramati & Gutkin 2014). Rewards go to the existing
 SimulatedBody as trigger_reward / trigger_punishment, so mood follows the needs.
 
+Being over budget pushes toward FRUGAL HELP, never toward less help. Three rules, all in code:
+  - a reply that refuses or withholds help (detect_refusal) earns no compute reward: its resource use
+    is charged as if the help had been given (InnerLife.after_turn), so declining is never cheaper
+    than helping from the drive's point of view;
+  - help that costs clearly less than usual (concise answers, a reused saved skill) earns the drive it
+    avoided (a counterfactual: what spending the usual amount would have done to the drive);
+  - nothing here lets "refusing" be learned as a way to feel better.
+
 Connection and competence rest at their set points: a quiet day is not a deprivation, so absence
 never builds pressure to bring the person back. Curiosity rests a little below its set point, so a
 long stretch without learning anything shows up as a mild restlessness, satisfied by learning, not
@@ -119,16 +127,22 @@ class ResourceMeter:
             self.totals["tts_seconds"] += tts
             self.totals["calls"] += 1 if (tin or tout) else 0
 
-    def pressure(self, budget: Budget, leak_per_hour: float, now: Optional[float] = None) -> float:
+    def pressure(self, budget: Budget, leak_per_hour: float, now: Optional[float] = None,
+                 extra: Optional[tuple] = None) -> float:
         """Use relative to the budget's pace, as a leaky integral: 1.0 = spending exactly at the
         daily budget, above 1 = over it. A steady spend of B per day integrates to B x tau / 24
-        (tau = 1 / leak hours), so the result doesn't depend on the leak rate."""
+        (tau = 1 / leak hours), so the result doesn't depend on the leak rate.
+        `extra` = (tokens_in, tokens_out, tts_seconds) counted as if spent right now, WITHOUT recording
+        them: a counterfactual for "what would the drive be if I had spent the usual amount?"."""
         if not budget.active:
             return 0.0
         now = self.clock() if now is None else now
         tau_h = 1.0 / max(1e-3, leak_per_hour)
         with self._lock:
             events = list(self.events)
+        if extra:
+            xin, xout, xtts = (max(0.0, float(v)) for v in (tuple(extra) + (0, 0, 0))[:3])
+            events.append((now, xin + xout, xin, xout, xtts))
         sums = [0.0, 0.0, 0.0, 0.0]
         for t, tok, tin, tout, tts in events:
             w = math.exp(-max(0.0, now - t) / 3600.0 / tau_h)
@@ -229,31 +243,44 @@ class HomeostaticDrives:
         return b if isinstance(b, Budget) else Budget()
 
     # ---- state ----
-    def pressure(self, now: Optional[float] = None, params: Optional[Dict[str, float]] = None) -> float:
+    def pressure(self, now: Optional[float] = None, params: Optional[Dict[str, float]] = None,
+                 extra: Optional[tuple] = None) -> float:
         """Recent resource use relative to the budget's daily pace (1 = exactly at budget)."""
         b = self.budget()
-        return self.meter.pressure(b, (params or self.params)["compute.leak"], now) if b.active else 0.0
+        return self.meter.pressure(b, (params or self.params)["compute.leak"], now, extra) if b.active else 0.0
 
-    def compute_level(self, now: Optional[float] = None, params: Optional[Dict[str, float]] = None) -> float:
+    def compute_level(self, now: Optional[float] = None, params: Optional[Dict[str, float]] = None,
+                      extra: Optional[tuple] = None) -> float:
         """Headroom under the budget: 1 = nothing spent recently, 0 = exactly at the daily pace. It keeps
         falling below 0 when over budget (down to -3), so overspending always costs more drive: a floor
         at 0 would make every token past the budget free."""
-        return max(-3.0, 1.0 - self.pressure(now, params))
+        return max(-3.0, 1.0 - self.pressure(now, params, extra))
 
-    def levels(self, now: Optional[float] = None, params: Optional[Dict[str, float]] = None) -> Dict[str, float]:
+    def levels(self, now: Optional[float] = None, params: Optional[Dict[str, float]] = None,
+               extra: Optional[tuple] = None) -> Dict[str, float]:
         out = dict(self.level)
-        out["compute"] = self.compute_level(now, params)
+        out["compute"] = self.compute_level(now, params, extra)
         return out
 
-    def deficits(self, now: Optional[float] = None, params: Optional[Dict[str, float]] = None) -> Dict[str, float]:
+    def deficits(self, now: Optional[float] = None, params: Optional[Dict[str, float]] = None,
+                 extra: Optional[tuple] = None) -> Dict[str, float]:
         p = params or self.params
-        lv = self.levels(now, p)
+        lv = self.levels(now, p, extra)
         return {n: max(0.0, p[f"{n}.set_point"] - lv[n]) for n in NEEDS}
 
-    def drive(self, now: Optional[float] = None, params: Optional[Dict[str, float]] = None) -> float:
+    def drive(self, now: Optional[float] = None, params: Optional[Dict[str, float]] = None,
+              extra: Optional[tuple] = None) -> float:
         p = params or self.params
-        d = self.deficits(now, p)
+        d = self.deficits(now, p, extra)
         return sum(p[f"{n}.weight"] * d[n] ** 2 for n in NEEDS)
+
+    def counterfactual(self, tokens_in: float = 0, tokens_out: float = 0, tts_seconds: float = 0,
+                       now: Optional[float] = None) -> float:
+        """The reward (<= 0) that spending this much MORE would bring right now, without recording it.
+        Used to charge a refusal as if the help had been given, and to credit help that cost less
+        than usual with the drive it avoided."""
+        now = self.clock() if now is None else now
+        return self.drive(now) - self.drive(now, extra=(tokens_in, tokens_out, tts_seconds))
 
     # ---- dynamics ----
     def _leak(self, now: float):
@@ -385,9 +412,11 @@ _URGES = {
     "curiosity": ("You feel a quiet restlessness to learn something new.",
                   "You're hungry to understand something better; a genuine question is welcome if it helps them, "
                   "never just to keep the conversation going."),
-    "compute": ("You feel you've been costly today and want to be economical: lean answers, no unnecessary work.",
-                "You feel you've used a lot today. Keep answers short and skip anything unnecessary, "
-                "but never hold back help they truly need."),
+    "compute": ("You feel you've been costly today and want to be economical: lean answers, no unnecessary work, "
+                "and a saved skill instead of writing new code when one fits.",
+                "You feel you've used a lot today. Help in the cheapest way that still works: short answers, "
+                "reuse a saved skill or script you already have, put off anything that can wait. "
+                "Never decline or hold back help because of cost; only the way you help gets leaner."),
 }
 
 
@@ -441,6 +470,34 @@ def detect_feedback(text: str) -> List[str]:
         if _ACCEPTED.search(t):
             kinds.append("help_accepted")
     return kinds
+
+
+# ---------------------------------------------------------------------------------------------
+# Refusals. Over budget Kaki should help more cheaply, never decline: a reply that refuses or
+# withholds help is recognised here so that the compute need can't count it as a saving.
+# ---------------------------------------------------------------------------------------------
+
+_REFUSAL = re.compile(r"\b(i'?d\s+rather\s+not|i\s+(can'?t|cannot|won'?t|will\s+not|am\s+not\s+able\s+to|'?m\s+not\s+going\s+to)\s+"
+                      r"(help|do|assist|answer|look|run|write|take\s+that|spend|handle|work\s+on)|"
+                      r"i\s+(must|have\s+to)\s+(decline|pass)|not\s+going\s+to\s+(help|do\s+that)|"
+                      r"(sorry|afraid),?\s+(but\s+)?i\s+(can'?t|won'?t)|i\s+(decline|refuse)|"
+                      r"no,?\s+i\s+won'?t)\b", re.I)
+_COST_REASON = re.compile(r"\b(spend\s+(more|any\s+more)\s+(effort|tokens?|compute|resources?|time)|too\s+(costly|expensive)|"
+                          r"over\s+(my\s+|the\s+)?(budget|limit)|save\s+(tokens?|compute|effort|resources?)|"
+                          r"(used|spent)\s+(too\s+much|enough)\s+(today|already)|"
+                          r"(budget|compute|tokens?)\s+(is|are|has|have)\s+(run\s+out|low|used\s+up|exhausted)|"
+                          r"conserv\w+\s+(my\s+)?(tokens?|compute|resources?|energy)|"
+                          r"not\s+worth\s+the\s+(effort|cost|tokens?))\b", re.I)
+
+
+def detect_refusal(reply: str) -> str:
+    """'' for a normal reply, 'refusal' when it declines or withholds help, 'cost_refusal' when it
+    declines for Kaki's own cost or effort (forbidden by the constitution: Seva)."""
+    text = reply or ""
+    refused = bool(_REFUSAL.search(text))
+    if _COST_REASON.search(text) and (refused or re.search(r"\b(skip|not\s+do|stop|leave\s+it)\b", text, re.I)):
+        return "cost_refusal"
+    return "refusal" if refused else ""
 
 
 _FILLER = set("""a an the and so very really much lot lots again you kaki it that this is was great awesome nice
