@@ -7,13 +7,19 @@ Nearly every provider speaks one of two wire protocols, so two small HTTP client
   - Anthropic Messages.
 Switching providers is a settings change, never a new SDK. Both clients stream, so the first sentence
 can be spoken while the model is still writing the rest.
+
+Both protocols also do native tool (function) calling: pass `tools=[{"name", "description",
+"parameters"}]` to stream_events() / chat_with_tools() and the model can pick a tool in the same pass
+that would otherwise only write text. Servers or models without tool support are detected (and
+remembered) so callers can fall back to plain chat instead of failing.
 """
 
 import json
 import re
+import threading
 import time
-from dataclasses import dataclass, replace
-from typing import Dict, Iterator, List, Optional
+from dataclasses import dataclass, field, replace
+from typing import Dict, Iterator, List, Optional, Union
 
 import requests
 
@@ -36,6 +42,7 @@ class Provider:
     blurb: str = ""
     tags: tuple = ()
     models: tuple = ()            # suggestions shown before "Load models" is pressed
+    tools: bool = True            # speaks native tool calling (individual models may still refuse)
 
 
 PROVIDERS: Dict[str, Provider] = {p.id: p for p in [
@@ -73,7 +80,7 @@ PROVIDERS: Dict[str, Provider] = {p.id: p for p in [
              tags=("Advanced",)),
     Provider("crm", "CRM agent", "crm", "http://127.0.0.1:2000", "", env_key="AGENT_BRIDGE_SECRET",
              blurb="The CRM eve agent owns persona, memory and tools. Needs the crm/ app running.",
-             tags=("Advanced",)),
+             tags=("Advanced",), tools=False),
 ]}
 
 # Providers that can answer a plain chat request (everything except the CRM agent, which is a whole brain).
@@ -89,6 +96,22 @@ class LLMError(RuntimeError):
     def __init__(self, message: str, hint: str = ""):
         super().__init__(message)
         self.hint = hint
+
+
+class ToolsUnsupported(LLMError):
+    """The server or model refused a request because it carried tools. Retry without them."""
+
+
+@dataclass
+class ToolCall:
+    """One tool the model asked to run. `error` is set when its arguments weren't valid JSON."""
+    id: str
+    name: str
+    arguments: dict = field(default_factory=dict)
+    error: str = ""
+
+    def as_dict(self) -> dict:
+        return {"id": self.id, "name": self.name, "arguments": self.arguments}
 
 
 @dataclass(frozen=True)
@@ -158,6 +181,148 @@ def _split_messages(messages: List[dict]):
     elif turns[0]["role"] != "user":
         turns.insert(0, {"role": "user", "content": "(continuing our conversation)"})
     return system, turns
+
+
+def _has_tool_turns(messages: List[dict]) -> bool:
+    return any(m.get("role") == "tool" or m.get("tool_calls") for m in messages)
+
+
+def _tool_turns(messages: List[dict]):
+    """
+    Like _split_messages, but keeps tool calls and tool results. Messages use one neutral shape:
+        {"role": "assistant", "content": "...", "tool_calls": [{"id", "name", "arguments": {...}}]}
+        {"role": "tool", "tool_call_id": "...", "name": "...", "content": "..."}
+    -> (system, turns) where each turn is {"role": "user"|"assistant", "parts": [...]} and a part is
+    ("text", str) | ("tool_use", id, name, args) | ("tool_result", id, name, content). Tool results
+    count as the user's side of the conversation, which is how Anthropic models them.
+    """
+    system = "\n\n".join(str(m.get("content") or "") for m in messages if m.get("role") == "system").strip()
+    turns: List[dict] = []
+
+    def add(role, part):
+        if turns and turns[-1]["role"] == role:
+            parts = turns[-1]["parts"]
+            if part[0] == "text" and parts and parts[-1][0] == "text":
+                parts[-1] = ("text", parts[-1][1] + "\n\n" + part[1])
+            else:
+                parts.append(part)
+        else:
+            turns.append({"role": role, "parts": [part]})
+
+    for m in messages:
+        role = m.get("role")
+        if role == "system":
+            continue
+        if role == "tool":
+            add("user", ("tool_result", str(m.get("tool_call_id") or ""), str(m.get("name") or ""),
+                         str(m.get("content") or "")))
+            continue
+        role = "assistant" if role in ("assistant", "model") else "user"
+        content = str(m.get("content") or "").strip()
+        if content:
+            add(role, ("text", content))
+        for tc in (m.get("tool_calls") or []) if role == "assistant" else []:
+            add("assistant", ("tool_use", str(tc.get("id") or ""), str(tc.get("name") or ""),
+                              dict(tc.get("arguments") or {})))
+    if not turns:
+        turns, system = [{"role": "user", "parts": [("text", system or "Hello.")]}], ""
+    elif turns[0]["role"] != "user":
+        turns.insert(0, {"role": "user", "parts": [("text", "(continuing our conversation)")]})
+    return system, turns
+
+
+def _anthropic_turns(turns: List[dict]) -> List[dict]:
+    out = []
+    for t in turns:
+        parts = t["parts"]
+        if len(parts) == 1 and parts[0][0] == "text":
+            out.append({"role": t["role"], "content": parts[0][1]})
+            continue
+        blocks = []
+        # Anthropic wants tool_result blocks first in the user turn that answers a tool_use.
+        for p in sorted(parts, key=lambda p: 0 if p[0] == "tool_result" else 1):
+            if p[0] == "text":
+                blocks.append({"type": "text", "text": p[1]})
+            elif p[0] == "tool_use":
+                blocks.append({"type": "tool_use", "id": p[1], "name": p[2], "input": p[3]})
+            else:
+                blocks.append({"type": "tool_result", "tool_use_id": p[1], "content": p[3]})
+        out.append({"role": t["role"], "content": blocks})
+    return out
+
+
+def _openai_turns(turns: List[dict]) -> List[dict]:
+    out = []
+    for t in turns:
+        texts = "\n\n".join(p[1] for p in t["parts"] if p[0] == "text")
+        if t["role"] == "assistant":
+            calls = [{"id": p[1], "type": "function",
+                      "function": {"name": p[2], "arguments": json.dumps(p[3], ensure_ascii=False)}}
+                     for p in t["parts"] if p[0] == "tool_use"]
+            msg = {"role": "assistant", "content": texts or None}
+            if calls:
+                msg["tool_calls"] = calls
+            out.append(msg)
+            continue
+        # Tool results must directly follow the assistant message that asked for them.
+        for p in t["parts"]:
+            if p[0] == "tool_result":
+                out.append({"role": "tool", "tool_call_id": p[1], "content": p[3]})
+        if texts:
+            out.append({"role": "user", "content": texts})
+    return out
+
+
+def _tool_specs(tools: List[dict], protocol: str) -> List[dict]:
+    """Neutral {"name", "description", "parameters"} tool specs in the wire format `protocol` expects."""
+    out = []
+    for t in tools:
+        params = t.get("parameters") or {"type": "object", "properties": {}}
+        if protocol == "anthropic":
+            out.append({"name": t["name"], "description": t.get("description", ""), "input_schema": params})
+        else:
+            out.append({"type": "function",
+                        "function": {"name": t["name"], "description": t.get("description", ""), "parameters": params}})
+    return out
+
+
+def _parse_arguments(raw) -> tuple:
+    """-> (arguments dict, error string). Models occasionally emit broken or empty JSON."""
+    if isinstance(raw, dict):
+        return raw, ""
+    raw = (raw or "").strip()
+    if not raw:
+        return {}, ""
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return {}, "the tool arguments weren't valid JSON"
+    if not isinstance(value, dict):
+        return {}, "the tool arguments must be a JSON object"
+    return value, ""
+
+
+# (provider, url, model) combinations that refused tools once; later calls skip tools up front.
+_NO_TOOLS = set()
+_NO_TOOLS_LOCK = threading.Lock()
+
+
+def _tools_key(cfg: "LLMConfig"):
+    return (cfg.provider, cfg.url, cfg.model_id)
+
+
+def supports_tools(cfg: "LLMConfig") -> bool:
+    """Best knowledge of whether this provider + model accepts native tool calls."""
+    spec = PROVIDERS.get(cfg.provider)
+    if spec is None or not spec.tools:
+        return False
+    with _NO_TOOLS_LOCK:
+        return _tools_key(cfg) not in _NO_TOOLS
+
+
+def _mark_no_tools(cfg: "LLMConfig"):
+    with _NO_TOOLS_LOCK:
+        _NO_TOOLS.add(_tools_key(cfg))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -242,6 +407,13 @@ def _post_stream(cfg: LLMConfig, url: str, headers: dict, body: dict):
                 resp.close()
                 body = {k: v for k, v in body.items() if k != "temperature"}
                 continue
+        if resp.status_code in (400, 404, 422, 501) and body.get("tools"):
+            detail = _error_text(resp).lower()
+            if "tool" in detail or "function" in detail:
+                resp.close()
+                _mark_no_tools(cfg)
+                raise ToolsUnsupported(f"{cfg.spec.name} model '{cfg.model_id}' can't use tools.",
+                                       "Pick a model that supports tool calling, or Kaki will just chat.")
         try:
             _raise_for(resp, cfg)
         except LLMError:
@@ -268,18 +440,34 @@ def _anthropic_headers(cfg: LLMConfig) -> dict:
 # Public API
 # ---------------------------------------------------------------------------------------------
 
-def stream_chat(cfg: LLMConfig, messages: List[dict], cancel=None, max_tokens: int = 1024) -> Iterator[str]:
-    """Yield text deltas as the model writes them. `cancel` is an optional threading.Event."""
+def stream_events(cfg: LLMConfig, messages: List[dict], tools: Optional[List[dict]] = None, cancel=None,
+                  max_tokens: int = 1024) -> Iterator[Union[str, ToolCall]]:
+    """
+    Yield text deltas (str) as the model writes them, then any ToolCall it made. `tools` is a list of
+    neutral {"name", "description", "parameters"} specs; `cancel` is an optional threading.Event.
+    Raises ToolsUnsupported (before anything is yielded) if the model refuses tools.
+    """
     cfg.check()
-    system, turns = _split_messages(messages)
+    if tools and not supports_tools(cfg):
+        raise ToolsUnsupported(f"{cfg.spec.name} model '{cfg.model_id}' can't use tools.",
+                               "Pick a model that supports tool calling, or Kaki will just chat.")
+    structured = bool(tools) or _has_tool_turns(messages)
+    if structured:
+        system, tturns = _tool_turns(messages)
+    else:
+        system, turns = _split_messages(messages)
 
     if cfg.spec.protocol == "anthropic":
-        body = {"model": cfg.model_id, "max_tokens": max_tokens, "messages": turns, "stream": True}
+        body = {"model": cfg.model_id, "max_tokens": max_tokens,
+                "messages": _anthropic_turns(tturns) if structured else turns, "stream": True}
         if system:
             body["system"] = system
+        if tools:
+            body["tools"] = _tool_specs(tools, "anthropic")
         if cfg.temperature is not None:
             body["temperature"] = min(1.0, max(0.0, cfg.temperature))
         resp = _post_stream(cfg, f"{cfg.url}/messages", _anthropic_headers(cfg), body)
+        blocks: Dict[int, dict] = {}
         try:
             for data in _sse_data(resp, cancel):
                 try:
@@ -287,31 +475,47 @@ def stream_chat(cfg: LLMConfig, messages: List[dict], cancel=None, max_tokens: i
                 except ValueError:
                     continue
                 kind = ev.get("type")
-                if kind == "content_block_delta":
+                if kind == "content_block_start":
+                    block = ev.get("content_block") or {}
+                    if block.get("type") == "tool_use":
+                        blocks[ev.get("index", len(blocks))] = {"id": block.get("id", ""), "name": block.get("name", ""),
+                                                                "json": ""}
+                elif kind == "content_block_delta":
                     delta = ev.get("delta") or {}
                     if delta.get("type") == "text_delta" and delta.get("text"):
                         yield delta["text"]
+                    elif delta.get("type") == "input_json_delta" and ev.get("index") in blocks:
+                        blocks[ev["index"]]["json"] += delta.get("partial_json") or ""
                 elif kind == "error":
                     raise LLMError(f"Claude stopped: {(ev.get('error') or {}).get('message', 'unknown error')}")
                 elif kind == "message_stop":
-                    return
+                    break
         finally:
             resp.close()
+        for _, b in sorted(blocks.items()):
+            args, err = _parse_arguments(b["json"])
+            yield ToolCall(b["id"], b["name"], args, err)
         return
 
     # OpenAI-compatible. max_tokens is left out on purpose: OpenAI's reasoning models reject it, and
     # spoken replies are kept short by the persona prompt instead.
-    msgs = ([{"role": "system", "content": system}] if system else []) + turns
+    if structured:
+        msgs = ([{"role": "system", "content": system}] if system else []) + _openai_turns(tturns)
+    else:
+        msgs = ([{"role": "system", "content": system}] if system else []) + turns
     body = {"messages": msgs, "stream": True}
     if cfg.model_id:
         body["model"] = cfg.model_id
     if cfg.temperature is not None:
         body["temperature"] = cfg.temperature
+    if tools:
+        body["tools"] = _tool_specs(tools, "openai")
     resp = _post_stream(cfg, f"{cfg.url}/chat/completions", _openai_headers(cfg), body)
+    calls: Dict[object, dict] = {}
     try:
         for data in _sse_data(resp, cancel):
             if data == "[DONE]":
-                return
+                break
             try:
                 ev = json.loads(data)
             except ValueError:
@@ -319,11 +523,47 @@ def stream_chat(cfg: LLMConfig, messages: List[dict], cancel=None, max_tokens: i
             if ev.get("error"):
                 raise LLMError(f"{cfg.spec.name} stopped: {_error_text_from(ev)}")
             for choice in ev.get("choices") or []:
-                text = (choice.get("delta") or {}).get("content")
+                delta = choice.get("delta") or {}
+                text = delta.get("content")
                 if text:
                     yield text
+                for tc in delta.get("tool_calls") or []:
+                    # Fragments of one call share an index; some servers send whole calls without one.
+                    key = tc.get("index")
+                    if key is None:
+                        key = tc.get("id") or len(calls)
+                    slot = calls.setdefault(key, {"id": "", "name": "", "args": ""})
+                    fn = tc.get("function") or {}
+                    slot["id"] = slot["id"] or tc.get("id") or ""
+                    slot["name"] = slot["name"] or fn.get("name") or ""
+                    args = fn.get("arguments")
+                    if isinstance(args, dict):
+                        slot["args"] = args
+                    elif args:
+                        slot["args"] += args
     finally:
         resp.close()
+    for n, (_, c) in enumerate(calls.items()):
+        args, err = _parse_arguments(c["args"])
+        yield ToolCall(c["id"] or f"call_{n}", c["name"], args, err)
+
+
+def stream_chat(cfg: LLMConfig, messages: List[dict], cancel=None, max_tokens: int = 1024) -> Iterator[str]:
+    """Yield text deltas as the model writes them. `cancel` is an optional threading.Event."""
+    for ev in stream_events(cfg, messages, cancel=cancel, max_tokens=max_tokens):
+        if isinstance(ev, str):
+            yield ev
+
+
+def chat_with_tools(cfg: LLMConfig, messages: List[dict], tools: List[dict], max_tokens: int = 1024) -> dict:
+    """
+    One non-streaming turn that may call tools. -> {"content": str, "tool_calls": [ToolCall]}.
+    Raises ToolsUnsupported if the model can't take tools (callers then fall back to plain chat).
+    """
+    text, calls = [], []
+    for ev in stream_events(cfg, messages, tools=tools, max_tokens=max_tokens):
+        (calls if isinstance(ev, ToolCall) else text).append(ev)
+    return {"content": "".join(text).strip(), "tool_calls": calls}
 
 
 def _error_text_from(ev: dict) -> str:
@@ -414,8 +654,23 @@ class ChatLLM:
     def with_temperature(self, temperature: Optional[float]) -> "ChatLLM":
         return ChatLLM(replace(self.cfg, temperature=temperature))
 
+    @property
+    def supports_tools(self) -> bool:
+        return supports_tools(self.cfg)
+
     def chat(self, messages: List[Dict], tools: Optional[List[Dict]] = None) -> Dict:
-        return {"content": chat(self.cfg, messages)}
+        """
+        -> {"content": str} or, with `tools`, {"content", "tool_calls": [ToolCall], "tools_used": bool}.
+        A model that refuses tools gets the same messages again without them ("tools_used": False).
+        """
+        if not tools:
+            return {"content": chat(self.cfg, messages)}
+        try:
+            out = chat_with_tools(self.cfg, messages, tools)
+            out["tools_used"] = True
+            return out
+        except ToolsUnsupported:
+            return {"content": chat(self.cfg, messages), "tool_calls": [], "tools_used": False}
 
     def chat_stream(self, messages: List[Dict], tools: Optional[List[Dict]] = None):
         """Yields speakable sentences as they are generated."""

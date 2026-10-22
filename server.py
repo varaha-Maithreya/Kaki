@@ -33,6 +33,7 @@ async def lifespan(app: FastAPI):
     print(f"Ready. Brain: {engine.settings.brain_provider or '(not configured)'} - "
           f"Voice: {engine.settings.voice['mode']}")
     yield
+    engine.shutdown()
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -77,6 +78,7 @@ app.include_router(settings_router)
 for _module, _attr in (
     ("core.persona_routes", "router"),   # Voice Studio: persona + voice cloning
     ("core.chat_routes", "router"),      # Text chat channel (no TTS)
+    ("core.tool_routes", "router"),      # Tool layer: approvals for actions, notifications
 ):
     try:
         _mod = __import__(_module, fromlist=[_attr])

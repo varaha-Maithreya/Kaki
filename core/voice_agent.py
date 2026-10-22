@@ -1,22 +1,53 @@
+"""
+The console voice agent: microphone -> STT -> emotion/memory -> tools or the CRM brain -> CSM voice.
+
+Reasoning side jobs (appraisal, memory consolidation, tool routing, the code-writing fallback) use
+the helper LLM chosen in Settings > Brain, so any provider works. Tool calls that need approval are
+shown here and run only after you type "yes".
+"""
 import os
 import sys
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+import threading
 import uuid
 from audio.voice_capture import VoiceDetector
 from audio.stt_engine import STTEngine
-from audio.model import Kaki2Pipeline
 from audio.voice_player import AudioPlayer
 from emotion.simulated_body import SimulatedBody
 from emotion.emotional_mind import EmotionalMind, ComplexMemory, EmotionPromptFormatter, Personality, Stimulus
 from emotion.appraisal_engine import AppraisalEngine
 from emotion.relationship_ledger import RelationshipLedger
-from memory.memory_pyramid import MemoryGraph, MemoryConsolidator, AxiomReconciler, MemoryArchiver, GeneticDreamEngine, DreamChromosome, PyramidNode, mock_embed
+from memory.memory_pyramid import MemoryGraph, MemoryConsolidator, AxiomReconciler, MemoryArchiver, GeneticDreamEngine, DreamChromosome, PyramidNode
+from memory.embeddings import embed
 from audio.audio_puppeteer import AudioPuppeteer
-from core.config import require_env
+from core.agent import ToolAgent
+from core.config import get_env
+from core.engine import engine
 from integrations.crm_client import CrmAgentClient
 
+
+def _build_pipeline(helper):
+    """
+    Kaki2Pipeline (audio/model.py) builds its reasoning LLM itself: Gemini when given a key, else a
+    local Qwen model on the GPU. When a helper LLM is configured in Settings > Brain (any provider),
+    hand that in instead, so no particular provider or SDK is required.
+    """
+    from audio import model as kaki_model
+    if helper is None:
+        key = get_env("GEMINI_API_KEY")
+        if not key:
+            print("No helper LLM is configured (Settings > Brain), so the local reasoning model will load.")
+        return kaki_model.Kaki2Pipeline(gemini_api_key=key)
+    original = kaki_model.ReasoningLLM
+    kaki_model.ReasoningLLM = lambda *args, **kwargs: helper      # picked up by Kaki2Pipeline.__init__
+    try:
+        return kaki_model.Kaki2Pipeline(gemini_api_key=None)
+    finally:
+        kaki_model.ReasoningLLM = original
+
+
 def main():
-    api_key = require_env("GEMINI_API_KEY")
+    helper = engine.helper_llm()
     
     # 1. Initialize components
     print("Initializing components...")
@@ -30,18 +61,36 @@ def main():
     mind = EmotionalMind(body, personality)
     prompt_formatter = EmotionPromptFormatter(mind)
     
-    print("Initializing Kaki Pipeline (CSM-1B + Gemini)...")
-    pipeline = Kaki2Pipeline(gemini_api_key=api_key)
+    print(f"Initializing Kaki Pipeline (CSM-1B + {helper.cfg.spec.name if helper else 'local reasoning model'})...")
+    pipeline = _build_pipeline(helper)
 
-    # Generated code only runs after the user reads it and types "yes" (and only if
-    # KAKI_ENABLE_CODE_EXEC=1). Voice-only approval would be spoofable by any nearby audio.
+    # Generated code and every approval-required tool call (lights, MQTT, robots, calendar, MCP
+    # skills) only run after the user reads them and types "yes". Voice-only approval would be
+    # spoofable by any nearby audio.
     def confirm_code(code: str) -> bool:
         bar = "-" * 40
         print(f"\n[Approval needed] Kaki wants to run this script:\n{bar}\n{code}\n{bar}")
         return input("Run it? Type 'yes' to approve: ").strip().lower() == "yes"
 
+    def confirm_action(tool_name: str, summary: str) -> bool:
+        bar = "-" * 40
+        print(f"\n[Approval needed] Kaki wants to do this ({tool_name}):\n{bar}\n{summary}\n{bar}")
+        return input("Allow it? Type 'yes' to approve: ").strip().lower() == "yes"
+
     if pipeline.dynamic_agent:
         pipeline.dynamic_agent.confirm = confirm_code
+
+    # Structured tools (tools/): one LLM pass picks a tool or passes the turn to the conversation brain.
+    engine.approvals.confirm = confirm_action
+    engine.start_tools()
+    tool_agent = ToolAgent(helper, engine.tools, engine.approvals) if helper else None
+
+    def route_turn(text: str) -> dict:
+        if tool_agent is not None and len(engine.tools):
+            decision = tool_agent.decide(text)
+            return decision if decision["mode"] == "tools" else {"mode": "cloud", "handler": "crm"}
+        # No tools configured: the old intent classifier decides whether to write code instead.
+        return pipeline.router.route(text)
     
     # Initialize the LLM-based Appraiser
     appraiser = AppraisalEngine(pipeline.llm)
@@ -102,6 +151,20 @@ def main():
     # Streaming client for the CRM eve agent (bridge JWT signed with AGENT_BRIDGE_SECRET)
     crm = CrmAgentClient()
 
+    # Reminders fire on a background thread; speak them between turns, never over Kaki herself.
+    speak_lock = threading.Lock()
+
+    def announce(note: dict):
+        text = f"Hey, a reminder: {note['text']}" if note.get("type") == "reminder" else note.get("text", "")
+        if not text:
+            return
+        with speak_lock:
+            print(f"Kaki (Reminder): {text}")
+            puppeteer.stream_to_audio(iter([text]))
+            player.wait()
+
+    engine.add_listener(announce)
+
     # One persistent thread pool: appraisal and routing are independent LLM calls, so run them together.
     from concurrent.futures import ThreadPoolExecutor
     pool = ThreadPoolExecutor(max_workers=2)
@@ -124,7 +187,7 @@ def main():
             
             # 1. Appraise the incoming message (in parallel with routing: both are LLM round-trips)
             appraisal_future = pool.submit(appraiser.evaluate_input, user_text)
-            route_future = pool.submit(pipeline.router.route, user_text)
+            route_future = pool.submit(route_turn, user_text)
             emotion_weights, entities = appraisal_future.result()
             print(f"[Appraisal]: {emotion_weights} | Entities: {entities}")
             
@@ -140,7 +203,7 @@ def main():
             
             # 3. Memory Pyramid Operations
             # Create embedding and store the raw Level 0 Event
-            user_embed = mock_embed(user_text)
+            user_embed = embed(user_text)
             new_id = f"lvl0_{uuid.uuid4().hex[:8]}"
             new_node = PyramidNode(
                 node_id=new_id,
@@ -160,54 +223,60 @@ def main():
             relationship_injection = ledger.generate_relationship_context()
             
             # 2. Sensation & Construct
-            # Use local skill agent if it's a specific command, otherwise forward to CRM
+            # Tools already ran if the routing pass picked any; otherwise the code fallback or the CRM brain answers
             route = route_future.result()
             
-            if route["mode"] == "dynamic_skill" and pipeline.dynamic_agent:
-                text_response = pipeline.dynamic_agent.execute(user_text)
-                emotion = pipeline._detect_emotion(user_text, affect)
-                print(f"Kaki (Skill): {text_response}")
-                puppeteer.stream_to_audio(iter([text_response]))
-                
-                chat_history_window.append(f"Kaki: {text_response}")
-            else:
-                # Forward to CRM Native Agent and speak the reply *as it streams in*
-                print("Kaki (thinking via CRM)...", flush=True)
-
-                # We inject the RAG memory graph, transient mood, and long-term relationship bond
-                contextual_prompt = "\n".join(
-                    [memory_context, relationship_injection, emotional_injection, "", f"User: {user_text}"])
-                reply_parts = []
-
-                def crm_text_stream():
-                    for delta in crm.stream_reply(contextual_prompt):
-                        reply_parts.append(delta)
-                        yield delta
-
-                try:
-                    # Sentences are synthesized and played while the CRM agent is still writing.
-                    puppeteer.stream_to_audio(crm_text_stream())
-                    text_response = "".join(reply_parts).strip() or "I heard you, but I didn't get anything back from my CRM brain."
-                    if not reply_parts:
-                        puppeteer.stream_to_audio(iter([text_response]))
-                    print(f"Kaki (CRM): {text_response}")
+            with speak_lock:     # a reminder waits until this turn has been spoken
+                if route["mode"] == "tools":
+                    text_response = route["reply"]
+                    print(f"Kaki (Tools): {text_response}")
+                    puppeteer.stream_to_audio(iter([text_response]))
                     chat_history_window.append(f"Kaki: {text_response}")
+                elif route["mode"] == "dynamic_skill" and pipeline.dynamic_agent:
+                    text_response = pipeline.dynamic_agent.execute(user_text)
+                    emotion = pipeline._detect_emotion(user_text, affect)
+                    print(f"Kaki (Skill): {text_response}")
+                    puppeteer.stream_to_audio(iter([text_response]))
+                
+                    chat_history_window.append(f"Kaki: {text_response}")
+                else:
+                    # Forward to CRM Native Agent and speak the reply *as it streams in*
+                    print("Kaki (thinking via CRM)...", flush=True)
 
-                    # 3. Experience (Construct Emotion)
-                    emotion = pipeline._detect_emotion(text_response, affect)
-                    print(f"[Constructed Emotion]: {emotion}")
+                    # We inject the RAG memory graph, transient mood, and long-term relationship bond
+                    contextual_prompt = "\n".join(
+                        [memory_context, relationship_injection, emotional_injection, "", f"User: {user_text}"])
+                    reply_parts = []
 
-                except Exception as e:
-                    print(f"[CRM Bridge Error]: {e}")
-                    body.trigger_prediction_error(0.9)  # Spike arousal due to system failure
-                    body.trigger_punishment(0.4)  # Decrease valence
+                    def crm_text_stream():
+                        for delta in crm.stream_reply(contextual_prompt):
+                            reply_parts.append(delta)
+                            yield delta
 
-                    fallback = "I'm sorry, I couldn't reach my CRM brain right now."
-                    chat_history_window.append(f"Kaki: {fallback}")
-                    puppeteer.stream_to_audio(iter([fallback]))
+                    try:
+                        # Sentences are synthesized and played while the CRM agent is still writing.
+                        puppeteer.stream_to_audio(crm_text_stream())
+                        text_response = "".join(reply_parts).strip() or "I heard you, but I didn't get anything back from my CRM brain."
+                        if not reply_parts:
+                            puppeteer.stream_to_audio(iter([text_response]))
+                        print(f"Kaki (CRM): {text_response}")
+                        chat_history_window.append(f"Kaki: {text_response}")
 
-            # Finish speaking before listening again, so the mic doesn't hear Kaki herself.
-            player.wait()
+                        # 3. Experience (Construct Emotion)
+                        emotion = pipeline._detect_emotion(text_response, affect)
+                        print(f"[Constructed Emotion]: {emotion}")
+
+                    except Exception as e:
+                        print(f"[CRM Bridge Error]: {e}")
+                        body.trigger_prediction_error(0.9)  # Spike arousal due to system failure
+                        body.trigger_punishment(0.4)  # Decrease valence
+
+                        fallback = "I'm sorry, I couldn't reach my CRM brain right now."
+                        chat_history_window.append(f"Kaki: {fallback}")
+                        puppeteer.stream_to_audio(iter([fallback]))
+
+                # Finish speaking before listening again, so the mic doesn't hear Kaki herself.
+                player.wait()
 
             # Keep sliding window capped at 20 messages (10 exchanges)
             if len(chat_history_window) > 20:
@@ -232,6 +301,8 @@ def main():
                 
     except KeyboardInterrupt:
         print("\nExiting Voice Agent.")
+    finally:
+        engine.shutdown()
 
 if __name__ == "__main__":
     main()

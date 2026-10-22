@@ -22,6 +22,8 @@ pyyaml
 # Optional: for better audio processing
 librosa
 noisereduce
+# Optional: only the legacy GeminiReasoningLLM in audio/model.py uses it; Kaki's own LLM layer
+# (core/llm.py) talks to Gemini and every other provider over plain HTTP.
 google-genai
 
 # Server / voice agent
@@ -33,3 +35,11 @@ faster-whisper
 requests
 PyJWT
 numpy
+
+# Optional: tools and memory. Kaki starts without any of these; each feature explains what to
+# install when it's switched on but missing.
+# paho-mqtt>=2.0              # MQTT publish/read tools (MQTT_HOST)
+# caldav>=1.3                 # calendar tools (CALDAV_URL)
+# mcp>=1.9                    # MCP client: add skills from Model Context Protocol servers
+# sentence-transformers>=3.0  # real multilingual memory embeddings (Telugu + English)
+# ROS 2 (rclpy) is NOT installed with pip: source your ROS 2 setup before starting Kaki.
