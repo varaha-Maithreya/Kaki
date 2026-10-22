@@ -458,3 +458,26 @@ def test_credit_goes_to_the_right_kind_of_help(tmp_path):
     il.after_turn("perfect, thanks", "Great.")
     sm = il.self_model
     assert sm.counts["explaining"] == 1 and sm.credit["explaining"] < 0     # the correction was held against explaining
+
+
+def test_cost_and_tool_outcomes_of_a_reply_belong_to_that_reply_not_the_previous_episode(tmp_path):
+    from emotion.needs import Budget
+    from core.inner_life import InnerLife
+    t = [1_000_000.0]
+    il = InnerLife(path=str(tmp_path / "il.json"), rng=random.Random(0), autosave=False, clock=lambda: t[0],
+                   budget=lambda: Budget(tokens_per_day=20_000))
+    il.after_turn("how does a mortgage work?", "It's a loan.")
+    assert il._pending["kind"] == "explaining" and il._pending["reward"] == 0.0
+    # the next reply uses tools and tokens BEFORE its turn is recorded (as in the engine and voice agent)
+    il.on_tool_result("ha_call_service", ok=True)
+    cost = il.record_usage(30_000, 10_000)
+    assert cost < 0
+    assert il._pending["kind"] == "explaining" and il._pending["reward"] == 0.0     # previous episode untouched
+    il.after_turn("turn off the kitchen light", "Done.", tools=["ha_call_service"])
+    assert il._pending["kind"] == "home_and_devices"
+    assert il._pending["reward"] < 0                                      # the cost rides with the reply that incurred it
+    # background work (not part of any reply) is never charged to an episode
+    before = il._pending["reward"]
+    il.record_usage(5_000, 5_000, background=True)
+    il.after_turn("thanks, that worked", "Anytime.")
+    assert il.self_model.counts["home_and_devices"] == 1 and before != 0.0
