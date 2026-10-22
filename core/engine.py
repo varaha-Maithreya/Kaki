@@ -350,6 +350,8 @@ class Engine:
                 self._affect()                               # creates the body the hook reports to
                 hook = EmotionGatedMemory(pm, affect=self._affect, appraise=self._appraise if cfg["appraise"] else None,
                                           body=self._body, pyramid=self.pyramid)
+                from core import identity
+                identity.seed_memory(pm)          # her origin story, as a few core memories (the owner's memory only)
                 with self._lock:
                     self._memory_hook, self._memory_path = hook, cfg["path"]
                 print(f"[Engine] emotion-gated memory: {len(pm)} memories in {cfg['path']}")
@@ -537,6 +539,7 @@ class Engine:
             return None
         try:
             report = inner.sleep(now)
+            self._ponder_origins(inner)
             for scope in self.people.loaded():         # each caller's own model, from their own evidence only
                 try:
                     inner.refine_person(scope)
@@ -547,6 +550,25 @@ class Engine:
         print(f"[InnerLife] slept: purpose {'refined' if report.get('purpose') else 'unchanged'}, "
               f"evolution {'stepped' if report.get('evolution') else 'waiting for more evidence'}")
         return report
+
+    def _ponder_origins(self, inner):
+        """Once per sleep she ponders where she comes from and what she is for (core/identity.py). It is the owner's
+        alone (the thought goes into the owner's memory, never a caller's), costs one helper call, and waits while
+        she is over budget. What she is for stays with the purpose model."""
+        if not self.settings.inner_life_config().get("reflect", True):
+            return
+        helper = self.affordable_helper()
+        if helper is None:
+            return
+        hook = self.memory_hook()
+
+        def remember(text):
+            if hook is not None:
+                hook.memory.write(text, valence=0.2, arousal=0.1, source="reflection", resolve=False)
+        try:
+            inner.reflect(helper, remember)
+        except Exception as e:
+            print(f"[InnerLife] pondering failed: {e!r}")
 
     # ------------------------------------------------------------------ reminders / notifications
     def _start_reminders(self):

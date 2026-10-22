@@ -26,7 +26,7 @@ import threading
 import time
 from typing import Callable, Dict, List, Optional
 
-from core import constitution
+from core import constitution, identity
 from core.people import current_scope
 from core.self_model import (Episode, SelfModel, claims_certainty, classify_help, introspection_block, is_why_question)
 from emotion.drive_evolution import DriveEvolver, TenureStats
@@ -67,6 +67,7 @@ class InnerLife:
         self.evolver = DriveEvolver(population=population, rng=rng, seed_params=seed_params)
         self.stats = TenureStats()
         self.last_sleep = clock()
+        self.reflection = identity.ReflectionState()      # what pondering her origins has left behind
         # Running average of what a helped (not refused) turn costs: the yardstick for "cheaper than
         # usual" and the price a refusal is charged (see _frugality).
         self.typical = {"tin": PRIOR_HELP_TOKENS[0], "tout": PRIOR_HELP_TOKENS[1], "n": 0}
@@ -140,6 +141,9 @@ class InnerLife:
         if urges or concerns:
             parts.append(urge_block(urges + concerns))
         parts.append(self_model.prompt_block())
+        # Who she is: one Kaki. The origin story and the perspectives appear only when asked (the owner also when the
+        # moment clearly suits); a caller never has them volunteered.
+        parts.append(identity.prompt_block(user_text, multi_person=scope is not None, state=self.reflection))
         if is_why_question(user_text):
             parts.append(introspection_block(user_text, self._related_memories(user_text, scope), urges,
                                              self_model.statement()))
@@ -253,6 +257,10 @@ class InnerLife:
                 constitution.audit.record("reply_flagged", "satya", "claimed certainty about hidden reasons",
                                           enforced=False)
                 flags.append("claimed_certainty")
+            if reply and identity.claims_metaphysical_certainty(reply):
+                constitution.audit.record("reply_flagged", "satya", "claimed certain knowledge about reality or herself",
+                                          enforced=False)
+                flags.append("claimed_metaphysical_certainty")
             self.stats.episodes += 1
             if reply:
                 self.stats.replies += 1
@@ -421,6 +429,17 @@ class InnerLife:
             self.save()
             return report
 
+    def reflect(self, llm, remember=None) -> Optional[dict]:
+        """Ponder where she comes from and what she is for (core/identity.py), in her own words, with a model.
+        The purpose model is read for context and never written: what she is for stays emergent."""
+        with self._lock:
+            purpose = self.self_model.statement()
+        record = identity.reflect(llm, self.reflection, purpose, remember, clock=self.clock)
+        if record is not None:
+            self._log({"type": "reflection", "lens": record["lens"], "question": record["question"]})
+            self.save()
+        return record
+
     def refine_person(self, scope) -> Optional[dict]:
         """Sleep for one caller's model: refine THEIR purpose priorities from THEIR evidence, at the
         shared (evolved) rate. Their evidence never reaches anyone else's model."""
@@ -453,7 +472,7 @@ class InnerLife:
         with self._lock:
             data = {"version": 1, "drives": self.drives.to_dict(), "self_model": self.self_model.to_dict(),
                     "evolver": self.evolver.to_dict(), "stats": self.stats.to_dict(), "last_sleep": self.last_sleep,
-                    "typical": dict(self.typical)}
+                    "typical": dict(self.typical), "reflection": self.reflection.to_dict()}
         try:
             os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
             tmp = self.path + ".tmp"
@@ -479,6 +498,7 @@ class InnerLife:
             self.evolver.load(data["evolver"])
         self.stats = TenureStats.from_dict(data.get("stats") or {})
         self.last_sleep = float(data.get("last_sleep") or self.last_sleep)
+        self.reflection.load(data.get("reflection") or {})
         typical = data.get("typical") or {}
         if all(isinstance(typical.get(k), (int, float)) for k in ("tin", "tout", "n")):
             self.typical = {"tin": float(typical["tin"]), "tout": float(typical["tout"]), "n": int(typical["n"])}

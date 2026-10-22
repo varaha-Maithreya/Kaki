@@ -346,7 +346,9 @@ class CrmBrain:
             if key in self._fresh:
                 # The constitution travels with every new agent session, before any persona brief.
                 from core.constitution import prompt_block
-                brief = prompt_block() + (f"\n\n{self._brief}" if self._brief else "")
+                from core.identity import core_block
+                brief = (prompt_block() + "\n\n" + core_block(multi_person=not person.is_owner)
+                         + (f"\n\n{self._brief}" if self._brief else ""))
                 if not person.is_owner:
                     brief += f"\n\n{caller_context_line(person)}"
             self._fresh.discard(key)

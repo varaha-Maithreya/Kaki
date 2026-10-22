@@ -309,7 +309,8 @@ def test_engine_sleeps_when_idle_and_rate_limits(tmp_path, monkeypatch):
     assert e.maybe_consolidate(now=now) is None                     # idle for only 30 s
     now = e._last_activity + 120
     report = e.maybe_consolidate(now=now)
-    assert report is not None and report["replayed"] == 1
+    from core.identity import ORIGIN_MEMORIES            # her seeded origin memories are replayed in their first sleep
+    assert report is not None and report["replayed"] == 1 + len(ORIGIN_MEMORIES)
     assert e.maybe_consolidate(now=now + 60) is None                # slept a minute ago
     assert e.maybe_consolidate(now=now + 11 * 60) is not None       # ten minutes later, again
     monkeypatch.setattr(Engine, "busy", property(lambda self: True))
@@ -378,7 +379,7 @@ def test_web_brain_recalls_into_the_system_prompt_and_learns_each_turn(tmp_path,
     assert "EMOTIONAL_MEMORY" not in seen[0][0]["content"]
     brain.remember("s1", "my dog Bruno is very sick", ["Oh no, I hope Bruno feels better soon."])
     e.memory_hook().flush()
-    tr = e.memory_hook().memory.traces[0]
+    tr = next(t for t in e.memory_hook().memory.traces if t.source == "user")
     assert tr.text == "my dog Bruno is very sick" and tr.reply.startswith("Oh no")
 
     list(brain.sentences("is Bruno the dog any better?", "s2", threading.Event()))
