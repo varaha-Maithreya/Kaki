@@ -23,6 +23,7 @@ from typing import Dict, Iterator, List, Optional, Union
 
 import requests
 
+from core import plugins as _plugins
 from core.chunker import SentenceChunker
 
 APP_URL = "https://github.com/varaha-Maithreya/Kaki"
@@ -32,7 +33,7 @@ APP_URL = "https://github.com/varaha-Maithreya/Kaki"
 class Provider:
     id: str
     name: str
-    protocol: str                 # "openai" | "anthropic" | "crm"
+    protocol: str                 # "openai" | "anthropic" | or an enterprise whole-brain protocol
     base_url: str = ""
     default_model: str = ""
     needs_key: bool = True
@@ -43,6 +44,7 @@ class Provider:
     tags: tuple = ()
     models: tuple = ()            # suggestions shown before "Load models" is pressed
     tools: bool = True            # speaks native tool calling (individual models may still refuse)
+    whole_brain: bool = False     # owns persona, memory and tools itself (enterprise/); not a chat model
 
 
 PROVIDERS: Dict[str, Provider] = {p.id: p for p in [
@@ -78,13 +80,19 @@ PROVIDERS: Dict[str, Provider] = {p.id: p for p in [
     Provider("custom", "Custom server", "openai", "", "", needs_key=False, env_key="KAKI_LLM_API_KEY",
              blurb="Any OpenAI-compatible endpoint: vLLM, llama.cpp, Jan, DeepSeek, Mistral, Together...",
              tags=("Advanced",)),
-    Provider("crm", "CRM agent", "crm", "http://127.0.0.1:2000", "", env_key="AGENT_BRIDGE_SECRET",
-             blurb="The CRM eve agent owns persona, memory and tools. Needs the crm/ app running.",
-             tags=("Advanced",), tools=False),
 ]}
 
-# Providers that can answer a plain chat request (everything except the CRM agent, which is a whole brain).
-CHAT_PROVIDERS = tuple(pid for pid, p in PROVIDERS.items() if p.protocol != "crm")
+# Whole-brain providers from the optional enterprise/ package (core/plugins.py); none when it isn't installed.
+for _spec in _plugins.provider_specs():
+    PROVIDERS[_spec["id"]] = Provider(**_spec)
+
+# Providers that can answer a plain chat request (everything except whole brains).
+CHAT_PROVIDERS = tuple(pid for pid, p in PROVIDERS.items() if not p.whole_brain)
+
+
+def is_whole_brain(provider: str) -> bool:
+    spec = PROVIDERS.get(provider)
+    return bool(spec and spec.whole_brain)
 
 # Model ids a /models listing returns that can't hold a conversation.
 _NON_CHAT = re.compile(r"embed|whisper|tts|dall-e|moderation|image|imagen|audio|realtime|transcribe|aqa|search|vision-preview|guard", re.I)
@@ -141,8 +149,8 @@ class LLMConfig:
     def check(self):
         """Raise LLMError if this config can't possibly work, before any network call."""
         spec = self.spec
-        if spec.protocol == "crm":
-            raise LLMError("The CRM agent is a complete brain, not a chat model.",
+        if spec.whole_brain:
+            raise LLMError(f"{spec.name} is a complete brain, not a chat model.",
                            "Choose a helper LLM for emotion scoring and skills in Settings > Brain.")
         if not self.url:
             raise LLMError(f"{spec.name} needs a server address.", "Enter the server URL under Advanced.")
@@ -635,7 +643,7 @@ def chat(cfg: LLMConfig, messages: List[dict], max_tokens: int = 1024) -> str:
 def list_models(cfg: LLMConfig) -> List[str]:
     """Model ids the server offers, best guess first. Raises LLMError with a friendly hint."""
     spec = cfg.spec
-    if spec.protocol == "crm":
+    if spec.whole_brain:
         return []
     if not cfg.url:
         raise LLMError(f"{spec.name} needs a server address.", "Enter the server URL under Advanced.")

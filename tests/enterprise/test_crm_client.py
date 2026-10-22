@@ -1,13 +1,13 @@
 """CrmAgentClient against a fake eve server that speaks the documented protocol.
 
-Run: python tests/test_crm_client.py
+Run: python tests/enterprise/test_crm_client.py
 """
 import json, os, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 import jwt
-from integrations.crm_client import CrmAgentClient, CrmAgentError
+from enterprise.crm.client import CrmAgentClient, CrmAgentError
 
 SECRET = "test-secret-at-least-32-bytes-long-xxxxxxxx"
 EVENTS = []          # the fake session's durable event log

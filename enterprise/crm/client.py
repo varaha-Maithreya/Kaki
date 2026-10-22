@@ -75,7 +75,7 @@ class CrmAgentClient:
     verifies the token with eve's verifyJwtHmac and exposes a claim named `attributes` (a map of
     string -> string | string[]) as the principal's attributes. If your agent reads another claim name,
     set CRM_ATTRIBUTES_CLAIM. Whether the agent *uses* the attributes is up to the agent: it was
-    built for CRM staff, so see README "Multiple people (customer service)" for what a fork needs.
+    built for CRM staff, so see enterprise/README.md for what a fork needs.
     """
 
     def __init__(self, base_url: Optional[str] = None, secret: Optional[str] = None,

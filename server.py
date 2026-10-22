@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from core import plugins
 from core.config import get_env, load_env
 from core.engine import engine
 from core.people import SESSION_ID_RE, PersonError  # noqa: F401  (SESSION_ID_RE stays importable from here)
@@ -38,8 +39,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
-# The CRM tab (when present) iframes the CRM app itself; everything else stays locked to same-origin.
-_CRM_APP_URL = get_env("CRM_APP_URL", "http://127.0.0.1:3000")
+# Pages may embed only what the optional enterprise package declares (its CRM app); nothing otherwise.
+_FRAME_SRC = " ".join(plugins.frame_sources()) or "'none'"
 
 
 @app.middleware("http")
@@ -52,7 +53,7 @@ async def security_headers(request: Request, call_next):
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; style-src 'self' https://fonts.googleapis.com; "
         "font-src https://fonts.gstatic.com; media-src 'self' blob:; connect-src 'self'; "
-        f"frame-src {_CRM_APP_URL}"
+        f"frame-src {_FRAME_SRC}"
     )
     return response
 

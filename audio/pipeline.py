@@ -6,7 +6,6 @@ import time
 
 import numpy as np
 
-from core.brains import CrmBrain  # noqa: F401  (re-exported: this used to live in this module)
 from core.delivery import parse_delivery, strip_tags
 
 SAMPLE_RATE = 24000

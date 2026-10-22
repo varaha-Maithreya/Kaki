@@ -34,7 +34,6 @@ from audio.audio_puppeteer import AudioPuppeteer
 from core.agent import ToolAgent
 from core.config import get_env
 from core.engine import engine
-from integrations.crm_client import CrmAgentClient
 
 
 def _build_pipeline(helper):
@@ -177,8 +176,14 @@ def main():
     print("Kaki Voice Agent is ready! Speak into your microphone.")
     print("="*50 + "\n")
     
-    # Streaming client for the CRM eve agent (bridge JWT signed with AGENT_BRIDGE_SECRET)
-    crm = CrmAgentClient()
+    # Streaming client for the CRM eve agent (bridge JWT signed with AGENT_BRIDGE_SECRET). The CRM lives in the
+    # optional enterprise/ package; without it this console agent has no conversation brain and says so.
+    try:
+        from enterprise.crm.client import CrmAgentClient
+        crm = CrmAgentClient()
+    except ImportError:
+        raise SystemExit("The console voice agent talks to the CRM agent, which is part of the optional enterprise/ "
+                         "package (see enterprise/README.md). Use the web UI (server.py) with any brain instead.")
 
     # Reminders fire on a background thread; speak them between turns, never over Kaki herself.
     speak_lock = threading.Lock()

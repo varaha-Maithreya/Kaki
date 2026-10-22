@@ -1,14 +1,14 @@
 """GPU integration: CRM text stream -> puppeteer -> streaming CSM -> player (recorded, no audio device).
 
-Run: python tests/test_local_stream.py
+Run: python tests/enterprise/test_local_stream.py
 """
 import os, sys, threading, time
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 sys.path.insert(0, os.path.dirname(__file__))
 from http.server import ThreadingHTTPServer
 
 import test_crm_client as fake          # reuses the fake eve server
-from integrations.crm_client import CrmAgentClient
+from enterprise.crm.client import CrmAgentClient
 from audio.model import CSMAudioGenerator
 from audio.audio_puppeteer import AudioPuppeteer
 
