@@ -168,23 +168,54 @@ every restart.
 **A three-factor learning rule.** Each memory trace has a weight on each of its active cells. A
 weight changes by *learning rate × pre (cell active) × post (this trace) × modulator*, which is
 the dopamine-gated rule the fly uses:
-- Valence sets salience. A strongly positive or negative moment gets encoded strongly, and a
-  near-neutral one weakly (still stored, but it fades and gets pushed out first).
+- Salience comes from valence and from prediction error. A strongly positive or negative moment
+  is encoded strongly, and so is a surprising one, even if it's emotionally neutral, the way
+  surprise makes people remember things. Prediction error has three sources, in this order: the
+  appraisal (its surprise score, or a clash of positive and negative feelings, the same signals
+  `EmotionalMind` uses to fire `SimulatedBody.trigger_prediction_error`); a body prediction-error
+  spike since the previous turn; and a confirmed contradiction of something Kaki already knew
+  (see below). A near-neutral, unsurprising moment is encoded weakly. It's still stored, but it
+  fades and gets pushed out first.
 - High arousal and high surprise make memory more plastic. They raise the learning rate and soften
-  resistance to change for that moment. Surprise comes from the appraisal (its surprise score, or a
-  clash of positive and negative feelings). When appraisal gives nothing, surprise is novelty: how
-  little the message overlaps with anything already stored.
+  resistance to change for that moment. When there's no appraisal at all, novelty (how little the
+  message overlaps with anything stored) raises the learning rate. Novelty never counts as
+  salience, because something new isn't necessarily surprising.
 - When Kaki is calm (low arousal), learning runs at the normal rate.
 
 **Viscosity: memories harden, and a shock softens them.** Every trace has a *viscosity*, which is
 its resistance to change. Viscosity goes up each time the trace is used (recalled into a reply, or
 said again) and each night of "sleep" it survives, more for salient or useful traces. Hardened
 traces decay far more slowly: the decay rate is divided by 1 + 2 × viscosity. They also resist
-being overwritten. A strong surprise about something a trace already covers (same topic,
-conflicting content, as in "my favourite colour is red now") melts that trace's viscosity and
-weakens the cells the two share. The newer version then wins and the old one is marked "earlier,
-since updated". A mild contradiction leaves a hardened memory alone, while a real shock moves it.
-This is stress-softening, like a shear-thinning fluid.
+being overwritten.
+
+**Contradictions go through the memory pyramid's resolver.** When a new moment overlaps a stored
+one enough (sharing at least 40% of its cells, a cheap pre-filter), the pair is judged by
+`judge_memory_conflict` in `memory/memory_pyramid.py`. That's the same LLM prompt
+`AxiomReconciler` uses for axioms, now a shared helper, and it runs on the helper LLM.
+- "Same" reinforces the old trace.
+- "Contradiction / growth" (as in "my favourite colour is red now") melts the old trace's
+  viscosity, weakens the cells the two share, and supersedes it. A superseded value is never
+  recalled again, even if its replacement is later forgotten. The update is stored with
+  prediction-error salience and the resolver's "User used to X, but now Y" history.
+- "Unrelated" stores the new moment normally.
+
+The check runs only when that similarity threshold is crossed. Answers are cached, and calls are
+rate-limited (one per 15 s, 30 per hour by default) and made outside the memory's lock. Without a
+helper LLM, or when the rate limit is hit, a no-LLM heuristic decides instead: the content
+disagrees and there's real surprise (appraised, or for keyed facts the disagreement itself).
+
+A confirmed contradiction is also sent back to the body as `trigger_prediction_error`, so Kaki's
+affect reflects it: memory to emotion and back to memory. Only the part that `EmotionalMind`
+hasn't already fired for the same appraisal is sent, so nothing fires twice, and memory's own
+spikes don't count as surprise on the next turn. A mild contradiction leaves a hardened memory
+alone, while a confirmed one moves it. This is stress-softening, like a shear-thinning fluid.
+
+**The pyramid and the plastic memory stay consistent.** When the plastic memory supersedes a
+trace, the pyramid event linked to it is marked "(since updated)" in the pyramid's prompt. When
+`AxiomReconciler` merges contradicting axioms, its `on_merge` listener does the reverse: the
+plastic memory stores the merged truth and supersedes the traces that match the old axiom more
+than the new one. The console agent now runs the reconciler on each new axiom; before this, it
+was never called.
 
 **Forgetting.** Weights decay over time. A trace that hasn't hardened halves in about 35 hours,
 and a hardened one can last months. Traces too weak to matter are dropped. When the store is full
@@ -192,7 +223,7 @@ and a hardened one can last months. Traces too weak to matter are dropped. When 
 
 **Sleep.** While Kaki is idle, the engine's background tick runs `consolidate()`, which replays
 everything written or used since the last sleep. It merges near-duplicates and hardens traces by
-how salient and how useful they were. It weakens traces that a later surprise superseded. It also
+how salient and how useful they were. It weakens traces that a contradiction superseded. It also
 marks the memory-pyramid events linked to hardened traces as recently used, which keeps them from
 being archived by the pyramid's forgetting curve. Sleep happens at most once every 30 minutes, only
 after 2 minutes with no conversation, and never while a reply is streaming.
@@ -217,28 +248,42 @@ the web app manages its own memory, so this feature leaves it alone.
 | `KAKI_PLASTIC_CAPACITY` | 2000 | maximum traces kept |
 | `KAKI_PLASTIC_PATH` | `data/plastic_memory.npz` | where it's saved (atomic writes) |
 | `KAKI_PLASTIC_APPRAISE` | off | appraise web turns with the helper LLM |
+| `KAKI_PLASTIC_RESOLVER_INTERVAL_SECONDS` | 15 | minimum time between contradiction checks |
+| `KAKI_PLASTIC_RESOLVER_PER_HOUR` | 30 | contradiction checks per hour (`0` = heuristic only) |
 
 The feature is on by default for four reasons: it keeps only what was said to Kaki, it stays on
 this machine (`data/` is git-ignored), it adds nothing heavier than numpy, and its size is bounded.
 To wipe it, delete `data/plastic_memory.npz`. If you change the embedding model, the stored text is
 embedded again on the next start.
 
-**Benchmark.** `python scripts/benchmark_plastic_memory.py` runs in about 20 s on a CPU. It feeds
-a synthetic stream of keyed facts into three stores of the same capacity: (a) this memory, (b) the
-same memory with a flat learning rate and no hardening, and (c) a FIFO recency store. Some facts
-are emotionally salient, some are later rewritten, and chit-chat distractors are mixed in. With
-default settings, (a) keeps about 80% of old salient facts, against roughly 20% for (b) and (c).
-The cost is lower recall of old neutral facts (about 14%, against 16-20%) and slower adaptation
-when a neutral fact is rewritten. Neutral updates are encoded weakly and get evicted along with
-the chit-chat, and about 10% of rewritten facts still return the stale value. The script prints
-the full table.
+**Benchmark.** `python scripts/benchmark_plastic_memory.py` runs in about 25 s on a CPU. It feeds
+a synthetic stream of keyed facts into stores of the same capacity. Some facts are emotionally
+salient, some are rewritten later with no affect or surprise label, and chit-chat distractors
+are mixed in. The stores are:
+- (a) this memory, with an *oracle* resolver that answers from the synthetic ground truth. It's an
+  upper bound for the LLM path, not a measurement of any LLM.
+- (a) this memory with only the no-LLM fallback.
+- (b) the same memory with a flat learning rate and no hardening.
+- (c) a FIFO recency store.
+
+With the oracle, (a) keeps 100% of old salient facts and gets 100% of their rewrites right. With
+the fallback, it keeps 38% and gets 76% right. (b) and (c) keep 16-18%, and no condition returns
+stale values any more (before this change, 10% did). The cost is on neutral facts. Old neutral
+facts are kept 5% of the time with the oracle and 13% with the fallback, against 14-16% for (b)
+and (c). Rewrites of neutral facts are right 13-20% of the time, against 44-53%. Neutral facts
+are encoded weakly and are mostly evicted before their rewrite arrives, so there's nothing left to
+contradict, and the update is just another weak, neutral moment. The fallback's word-overlap
+heuristic also flags different facts with similar keys as contradictions. The script prints the
+full table, followed by the table from before this change.
 
 **Limitations.** This simulates affect steering memory. It isn't real emotion, and it never
 retrains the LLM. All it does is choose which past moments are put in front of the model and how
 long they're kept. The hashing fallback embedding matches wording rather than meaning, so install
-`sentence-transformers` for real semantic recall. Contradictions are detected by overlap plus
-surprise, not by understanding, so two different facts that are worded alike can be mistaken for
-an update.
+`sentence-transformers` for real semantic recall. With a helper LLM, contradictions are judged by
+the pyramid's resolver, so they're only as good as that model. A turn that crosses the similarity
+threshold adds one LLM call, made inside the console agent's turn (in the web app it happens after
+the reply). Without a helper LLM, the heuristic decides by overlap plus surprise, not by
+understanding, so two different facts that are worded alike can be mistaken for an update.
 
 ## Tests
 
