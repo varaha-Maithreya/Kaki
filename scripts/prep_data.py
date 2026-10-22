@@ -4,8 +4,8 @@ import os
 from openai import OpenAI
 from tqdm import tqdm
 
-INPUT_FILE = r"d:\deuscore\Kaki\data\datasets.yaml.txt"
-OUTPUT_FILE = r"d:\deuscore\Kaki\data\processed_dialogue_llm.jsonl"
+INPUT_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "datasets.yaml.txt")
+OUTPUT_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "processed_dialogue_llm.jsonl")
 
 # Configuration for local inference (MiniMax 2.5 via vLLM/Ollama)
 # If using Ollama, change base_url to "http://localhost:11434/v1"

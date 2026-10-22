@@ -571,7 +571,9 @@ back to asking, so noisy output-only scripts are asked about more than they migh
 
 ## Identity and backstory
 
-Code: `core/identity.py`, persona in `persona/kaki.txt`. There is one Kaki, with no role personas. Her origin
+Code: `core/identity.py`. (`persona/kaki.txt` is only the transcript of the voice reference clip `persona/kaki.wav`
+and must match what the clip says; to change the spoken sample, regenerate both with
+`scripts/generate_kaki_persona.py`.) There is one Kaki, with no role personas. Her origin
 story is openly fictional: she was made by a builder she thinks of only as "a user", and it contains nothing
 about the real owner. She knows it is her origin story, never presents invented human experiences as real, and
 says "it's my story" if asked. It is seeded as a few emotionally weighted memories (plastic memory) and top-level
