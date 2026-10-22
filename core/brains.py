@@ -6,7 +6,7 @@ Brains: what decides the words Kaki says. The voice pipeline only needs two meth
 
 LLMBrain talks to any chat model (Ollama, Gemini, OpenAI, Claude, Groq ...) with Kaki's persona
 prompt, and can use Kaki's tools (tools/) in the same streamed pass when the model supports native
-tool calling. CrmBrain hands the whole turn to the CRM eve agent, which owns persona, memory and tools.
+tool calling. An optional enterprise brain (enterprise/crm) can instead own the whole turn; see core/plugins.py.
 
 LLMBrain can also take an emotion-gated memory hook (memory/plastic_memory.py): moments that stuck
 are recalled into the system prompt before each reply, and each user turn is learned after it.
@@ -20,10 +20,9 @@ from collections import OrderedDict
 from typing import Optional
 
 from core.chunker import SentenceChunker
-from core.config import get_env, require_env
-from core.llm import LLMConfig
-from core.people import (OWNER, PersonError, caller_attributes, caller_context_line, caller_prompt_block, current_scope,
-                         defang)
+from core import plugins
+from core.llm import LLMConfig, is_whole_brain
+from core.people import OWNER, PersonError, caller_prompt_block, current_scope
 
 MAX_SESSIONS = 100
 MAX_TURNS = 16          # exchanges of history kept per conversation
@@ -282,113 +281,12 @@ class LLMBrain:
             return None
 
 
-class CrmBrain:
-    """
-    The CRM eve agent as Kaki's mind: it owns the persona, memory, tools and emotional delivery.
-    There is no local fallback: if the agent is unreachable or misconfigured, the turn fails rather
-    than answering out of character from a bare model.
-
-    With a PeopleManager, each (person, session) gets its own agent session. The owner's sessions are
-    exactly what they always were (principal "kaki-web"). A verified caller's sessions are signed as the
-    integration principal (CRM_BRIDGE_SUBJECT, default "kaki-bridge"), with the caller described in the
-    JWT `attributes` claim (see integrations/crm_client.py) and in a factual line on the first turn.
-    """
-
-    kind = "crm"
-
-    def __init__(self, base_url: Optional[str] = None, secret: Optional[str] = None, system_prompt: Optional[str] = None,
-                 people=None):
-        from integrations.crm_client import CrmAgentClient  # noqa: F401  (fail early if misconfigured)
-        self._secret = secret or require_env("AGENT_BRIDGE_SECRET")
-        self._base_url = base_url
-        self.people = people
-        self._clients = OrderedDict()     # session_id (owner) or (person_id, session_id) -> client
-        self._fresh = set()               # sessions whose first turn still has to carry the brief
-        self._brief = system_prompt
-        self._lock = threading.Lock()
-
-    def set_system_prompt(self, text: Optional[str]):
-        """
-        The eve protocol has no system slot, so a persona brief is sent as a preface on each new
-        session's first turn. Changing it starts fresh agent sessions.
-        """
-        with self._lock:
-            if text != self._brief:
-                self._brief = text
-                self._clients.clear()
-                self._fresh.clear()
-
-    def _person(self, session_id):
-        return self.people.person_for_session(session_id) if self.people is not None else OWNER
-
-    def _client(self, session_id, person=OWNER):
-        from integrations.crm_client import CrmAgentClient
-        key = session_id if person.is_owner else (person.id, session_id)
-        with self._lock:
-            c = self._clients.get(key)
-            if c is None:
-                if person.is_owner:
-                    c = CrmAgentClient(base_url=self._base_url, secret=self._secret, user_id="kaki-web", name="Kaki")
-                else:
-                    c = CrmAgentClient(
-                        base_url=self._base_url, secret=self._secret,
-                        user_id=get_env("CRM_BRIDGE_SUBJECT", "kaki-bridge") or "kaki-bridge",
-                        email=get_env("CRM_BRIDGE_EMAIL", "kaki-bridge@local") or "kaki-bridge@local",
-                        name="Kaki", attributes=caller_attributes(person))
-                self._clients[key] = c
-                self._fresh.add(key)
-                while len(self._clients) > MAX_SESSIONS:
-                    old, _ = self._clients.popitem(last=False)
-                    self._fresh.discard(old)
-            else:
-                self._clients.move_to_end(key)
-            brief = None
-            if key in self._fresh:
-                # The constitution travels with every new agent session, before any persona brief.
-                from core.constitution import prompt_block
-                from core.identity import core_block
-                brief = (prompt_block() + "\n\n" + core_block(multi_person=not person.is_owner)
-                         + (f"\n\n{self._brief}" if self._brief else ""))
-                if not person.is_owner:
-                    brief += f"\n\n{caller_context_line(person)}"
-            self._fresh.discard(key)
-            return c, brief
-
-    def sentences(self, user_text, session_id, cancel):
-        person = self._person(session_id)
-        client, brief = self._client(session_id, person)
-        if not person.is_owner:
-            user_text = defang(user_text)         # a caller can't pass off their words as the identity line
-        message = f"{brief.strip()}\n\n---\n\n{user_text}" if brief else user_text
-        chunker = SentenceChunker()
-        for delta in client.stream_reply(message, cancel=cancel):
-            yield from chunker.push(delta)
-        yield from chunker.flush()
-
-    def remember(self, session_id, user_text, spoken):
-        pass  # the agent's durable session already holds the conversation
-
-    def forget_person(self, person_id: str):
-        """Drop Kaki's side of an erased person's agent sessions. (The CRM keeps its own records of the
-        conversation: erasing those is the CRM operator's job.)"""
-        with self._lock:
-            keys = [k for k in self._clients if isinstance(k, tuple) and k[0] == person_id]
-            dropped = [self._clients.pop(k) for k in keys]
-            for k in keys:
-                self._fresh.discard(k)
-        for c in dropped:
-            c.cancel()
-
-
 def build_brain(settings, system_prompt: Optional[str] = None, toolbox=None, memory=None, inner=None, people=None):
     """The brain the settings ask for. Raises LLMError / RuntimeError with a friendly message.
-    The CRM agent owns its own tools and memory, so `toolbox`, `memory` and `inner` only apply to
-    LLMBrain (the CRM agent still gets the constitution on every new session)."""
+    A whole-brain provider (the optional enterprise CRM agent) is loaded lazily through core/plugins.py and
+    owns its own tools and memory, so `toolbox`, `memory` and `inner` only apply to LLMBrain."""
     provider = settings.brain_provider
-    if provider == "crm":
-        cfg = settings.llm_config("crm")
-        # An unset URL lets the client fall back to CRM_AGENT_URL, then the default port.
-        return CrmBrain(base_url=cfg.base_url or None, secret=cfg.api_key or None, system_prompt=system_prompt,
-                        people=people)
+    if is_whole_brain(provider):
+        return plugins.build_brain(provider, settings, system_prompt=system_prompt, people=people)
     return LLMBrain(settings.llm_config(provider), system_prompt, toolbox=toolbox, memory=memory, inner=inner,
                     people=people, cheap_model=settings.cheap_model())

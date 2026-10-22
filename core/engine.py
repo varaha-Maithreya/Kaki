@@ -180,9 +180,8 @@ class Engine:
                                 inner=self.inner_life, people=self.people)
         except LLMError as e:
             err = (str(e), e.hint)
-        except RuntimeError as e:        # CrmBrain without its bridge secret
-            err = ("The CRM agent needs its bridge secret.",
-                   "Paste AGENT_BRIDGE_SECRET under Settings > Brain > CRM agent." if "AGENT_BRIDGE_SECRET" in str(e) else str(e))
+        except RuntimeError as e:
+            err = (str(e), "")
         except Exception as e:
             err = (f"Couldn't set up the brain: {e}", "")
         with self._lock:
@@ -780,13 +779,13 @@ class Engine:
             brain, err, tts = self.brain, self.brain_error, self.tts
             voice = dict(self.voice_state)
         model = ""
-        if spec is not None and spec.protocol != "crm":
+        if spec is not None and not spec.whole_brain:
             model = s.llm_config(pid).model_id
         out_brain = {"provider": pid, "name": spec.name if spec else "", "model": model,
                      "local": bool(spec and spec.local),
                      "state": "ready" if brain else ("unconfigured" if not pid else "error"),
                      "detail": err[0] if err else "", "hint": err[1] if err else ""}
-        if pid == "crm":
+        if spec is not None and spec.whole_brain:
             helper = s.helper_config()
             out_brain["helper"] = helper.provider if helper else ""
         voice["mode"] = s.voice["mode"]

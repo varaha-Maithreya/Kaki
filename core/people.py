@@ -3,7 +3,7 @@ People: who is talking to Kaki, and the walls between them.
 
 Single-owner mode is what Kaki always was: one person, one set of memories, no identity needed. That
 is still the default, and nothing here changes it. Multi-person mode is for deployments where many
-different people talk to Kaki (a customer-service line on top of the CRM brain, a shared kiosk): an
+different people talk to Kaki (a customer-service line, a shared kiosk): an
 integrator that has ALREADY verified who is calling tells Kaki, and everything Kaki remembers about
 that caller lives in a separate store that no other caller can reach.
 
@@ -14,7 +14,7 @@ that caller lives in a separate store that no other caller can reach.
 Identity
     A person id is HMAC-SHA256(local secret, kind + normalized identifier), truncated. The raw phone
     number / email / customer id is never used as a file name, a key, or a log line, and is not stored:
-    it exists only for the duration of a request (and in the JWT attributes sent to the CRM agent). The
+    it exists only for the duration of a request (and in whatever an enterprise brain sends upstream). The
     secret comes from KAKI_PERSON_SECRET or a 0600 file in the people directory. Lose it and every
     person id changes (callers become strangers), so back it up like any key.
 
@@ -83,7 +83,7 @@ class Person:
     """
     Who is talking. `id` is the only thing that may be used as a key, a file name or a log line.
     The identifier fields (already validated and normalized) and `name` are request-scoped: they are
-    handed to the CRM agent and put in the caller-context line, and are never persisted or logged.
+    handed to an enterprise brain and put in the caller-context line, and are never persisted or logged.
     """
 
     id: str
@@ -126,16 +126,6 @@ current_scope: ContextVar = ContextVar("kaki_person_scope", default=None)
 # ---------------------------------------------------------------------------------------------
 
 CALLER_TAG = "KAKI-VERIFIED-CALLER"
-
-
-def caller_attributes(person: Person) -> dict:
-    """The caller as JWT attributes for the CRM agent (string -> string). Only what the integrator gave."""
-    attrs = {"channel": "kaki", "contact_ref": person.id}
-    for key, value in (("contact_id", person.customer_id), ("contact_email", person.email),
-                       ("contact_phone", person.phone), ("contact_name", person.name)):
-        if value:
-            attrs[key] = value
-    return attrs
 
 
 def caller_context_line(person: Person) -> str:
@@ -522,7 +512,7 @@ class PeopleManager:
     # ---- privacy ----
     def forget(self, person_id: str) -> dict:
         """Erase everything Kaki holds about this person: memory, reminders, bond, self-model, any
-        pending notifications and the CRM sessions Kaki keeps for them. Idempotent."""
+        pending notifications and the enterprise-brain sessions Kaki keeps for them. Idempotent."""
         if person_id == OWNER_ID:
             raise PersonError(400, "The owner's data is not erased through this endpoint")
         if not isinstance(person_id, str) or not PERSON_ID_RE.match(person_id):

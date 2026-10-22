@@ -150,7 +150,3 @@ def test_plain_stream_chat_unchanged_without_tools(post):
     assert "".join(llm.stream_chat(openai_cfg(), [{"role": "user", "content": "x"}, {"role": "user", "content": "y"}])) == "ab"
     body = calls[0]["body"]
     assert "tools" not in body and body["messages"] == [{"role": "user", "content": "x\n\ny"}]
-
-
-def test_crm_provider_never_claims_tools():
-    assert not llm.supports_tools(LLMConfig(provider="crm"))

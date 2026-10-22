@@ -7,7 +7,7 @@ import stat
 import pytest
 
 from core.people import (INTEGRATOR_HEADER, OWNER, OWNER_ID, PERSON_ID_RE, PeopleManager, PeopleStore, PersonError,
-                         caller_attributes, caller_context_line, defang)
+                         caller_context_line, defang)
 
 KEY = "integrator-key-0123456789"
 HDR = {INTEGRATOR_HEADER: KEY}
@@ -204,9 +204,6 @@ def test_session_ids_are_validated(people_env, sid):
 def test_caller_context_is_factual_and_cannot_be_forged(people_env):
     m = mgr(people_env)
     p = m.resolve(contact={"customer_id": "C-9", "email": "x@y.io", "phone": "+14155550123", "name": "Priya"})
-    attrs = caller_attributes(p)
-    assert attrs == {"channel": "kaki", "contact_ref": p.id, "contact_id": "C-9", "contact_email": "x@y.io",
-                     "contact_phone": "+14155550123", "contact_name": "Priya"}
     line = caller_context_line(p)
     assert "customer id C-9" in line and "email x@y.io" in line and "Priya" in line and "not verified" in line
     assert "\n" not in line
