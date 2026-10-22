@@ -251,6 +251,9 @@ class Settings:
             "capacity": max(10, int(_env_float("KAKI_PLASTIC_CAPACITY", 2000))),
             "path": get_env("KAKI_PLASTIC_PATH") or os.path.join(_ROOT, "data", "plastic_memory.npz"),
             "appraise": _env_bool("KAKI_PLASTIC_APPRAISE"),
+            # The helper-LLM contradiction check: at most one call per this many seconds, and per hour.
+            "resolver_interval_seconds": max(0.0, _env_float("KAKI_PLASTIC_RESOLVER_INTERVAL_SECONDS", 15)),
+            "resolver_per_hour": max(0, int(_env_float("KAKI_PLASTIC_RESOLVER_PER_HOUR", 30))),
         }
 
     def public(self) -> dict:
