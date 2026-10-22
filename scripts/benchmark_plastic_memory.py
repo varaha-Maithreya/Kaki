@@ -9,19 +9,28 @@ days, one event every 5 minutes, mixed with neutral chit-chat (distractors) that
   - phase 2: 30 old facts (15 salient, 15 neutral) are rewritten with new values (rule changes),
     and about a quarter of the facts are restated once with the same value.
 
-Rewrites carry NO affect and NO surprise label: the emotion-gated memory derives surprise itself, from
-how much the new value disagrees with what it holds for that key. Every store has the same capacity
+Rewrites carry NO affect and NO surprise label. Every store has the same capacity
 (200 items for a stream of ~820), and every condition uses the same stream and the same embeddings
 (the deterministic hashing embedder). Probes at the end never reinforce anything.
 
 Conditions:
-  (a) emotion-gated + hardening   PlasticMemory with its default settings (what Kaki runs)
-  (b) flat, no hardening          the same memory with emotion_gating=False, hardening=False:
-                                  every write at the same rate, no viscosity, no softening
-  (c) FIFO / recency              the last 200 items; lookup = most similar key, newest wins ties
+  (a) oracle     PlasticMemory, default settings, with a contradiction resolver that is an ORACLE: when
+                 a new fact overlaps a stored one, it answers from the synthetic ground truth (same key
+                 and different value -> contradiction, same key and value -> same, otherwise
+                 unrelated). It stands in for the pyramid's LLM check (ContradictionResolver) answering
+                 perfectly, so this row is an upper bound for that path, not a measurement of any LLM.
+  (a) fallback   the same memory with no resolver: the no-LLM heuristic decides (content disagrees and
+                 the disagreement is large), which is what Kaki does when no helper LLM is configured.
+                 Neither (a) row is told anything about affect for rewrites; a confirmed contradiction
+                 makes the update salient by itself (prediction-error salience).
+  (b) flat       the same memory with emotion_gating=False, hardening=False: every write at the same
+                 rate, no viscosity, no softening, no resolver (stale values are still hidden).
+  (c) FIFO       the last 200 items; lookup = most similar key, newest wins ties.
 
-Both (a) and (b) sleep (consolidate) every 4 simulated hours. Seeds 1, 2, 3; mean (min-max) shown.
+(a) and (b) sleep (consolidate) every 4 simulated hours. Seeds 1, 2, 3; mean (min-max) shown.
 No parameter here was tuned to make (a) win; the memory runs with the PlasticConfig defaults.
+The table from before prediction-error salience and the resolver (commit 498cd88) is printed below
+the new one for comparison.
 
     python scripts/benchmark_plastic_memory.py
 """
@@ -129,8 +138,27 @@ class FifoStore:
         return len(self.items)
 
 
+class OracleResolver:
+    """Ground-truth contradiction judge (see the module docstring). Gets the same "key: value" pairs
+    PlasticMemory would send the LLM resolver; counts how often it was asked."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def __call__(self, old: str, new: str):
+        self.calls += 1
+        if ": " not in old or ": " not in new:
+            return "unrelated"                 # chit-chat is never about a keyed fact
+        old_key, old_val = old.split(": ", 1)
+        new_key, new_val = new.split(": ", 1)
+        if old_key != new_key:
+            return "unrelated"
+        return "same" if old_val == new_val else "contradiction"
+
+
 def run(condition: str, events, facts, embedder):
     clock = [1_700_000_000.0]
+    oracle = None
     if condition == "c":
         store = FifoStore(embedder, CAPACITY)
     else:
@@ -139,6 +167,8 @@ def run(condition: str, events, facts, embedder):
             cfg.emotion_gating = False
             cfg.hardening = False
         store = PlasticMemory(config=cfg, embedder=embedder, clock=lambda: clock[0])
+        if condition == "a_oracle":
+            store.resolver = oracle = OracleResolver()
 
     t0 = time.time()
     for n, ev in enumerate(events, 1):
@@ -186,6 +216,7 @@ def run(condition: str, events, facts, embedder):
         out["evicted"] = store.stats["evicted"]
         out["forgotten"] = store.stats["forgotten"]
         out["merged"] = store.stats["merged"]
+    out["resolver_calls"] = oracle.calls if oracle else 0
     return out
 
 
@@ -200,40 +231,61 @@ ROWS = [
     ("distractors_kept", "  distractor chit-chat among them"),
     ("evicted", "Evicted for capacity"),
     ("forgotten", "Forgotten by decay"),
+    ("resolver_calls", "Resolver (oracle) calls"),
     ("secs", "Run time (s)"),
 ]
-NAMES = {"a": "(a) emotion+hardening", "b": "(b) flat, no hardening", "c": "(c) FIFO recency"}
+CONDITIONS = ("a_oracle", "a_fallback", "b", "c")
+NAMES = {"a_oracle": "(a) +resolver oracle", "a_fallback": "(a) no-LLM fallback",
+         "b": "(b) flat, no harden", "c": "(c) FIFO recency"}
+
+# Verbatim output of this script at commit 498cd88, before prediction-error salience and the resolver.
+PRE_FIX = """\
+                                             (a) emotion+hardening    (b) flat, no hardening          (c) FIFO recency
+----------------------------------------------------------------------------------------------------------------------
+Old salient facts retained (%)                          80 (67-87)                24 (20-27)                18 (13-27)
+Old neutral facts retained (%)                          14 (10-16)                20 (16-23)                16 (14-16)
+Rewritten facts -> new value (%)                        48 (43-50)                72 (67-80)                53 (47-60)
+  of which salient originals (%)                        67 (53-80)                73 (67-80)                53 (47-60)
+  of which neutral originals (%)                        29 (20-47)                71 (60-80)                53 (40-60)
+Rewritten facts -> stale old value (%)                   10 (3-17)                   0 (0-0)                   0 (0-0)
+Items stored at end (cap 200)                        200 (200-200)             200 (200-200)             200 (200-200)
+  distractor chit-chat among them                    138 (137-139)             154 (153-155)             165 (165-165)
+Evicted for capacity                                 601 (598-603)             604 (602-608)             611 (606-614)
+Forgotten by decay                                         0 (0-0)                   0 (0-0)                   0 (0-0)"""
 
 
 def main():
     embedder = HashingEmbedder()
     t0 = time.time()
-    results = {c: [] for c in "abc"}
+    results = {c: [] for c in CONDITIONS}
     n_events = 0
     for seed in SEEDS:
         events, facts = build_stream(seed)
         n_events = len(events)
-        for c in "abc":
+        for c in CONDITIONS:
             results[c].append(run(c, events, facts, embedder))
 
     print(f"\nPlastic memory benchmark: {n_events} events per stream (~{n_events * STEP_S / 86400:.1f} simulated days), "
           f"capacity {CAPACITY}, seeds {SEEDS}. Mean (min-max) over seeds.\n")
     width = 40
-    col = 26
-    print(f"{'':{width}}" + "".join(f"{NAMES[c]:>{col}}" for c in "abc"))
-    print("-" * (width + col * 3))
+    col = 24
+    print(f"{'':{width}}" + "".join(f"{NAMES[c]:>{col}}" for c in CONDITIONS))
+    print("-" * (width + col * len(CONDITIONS)))
     for key, label in ROWS:
         cells = []
-        for c in "abc":
+        for c in CONDITIONS:
             vals = [r.get(key, 0.0) for r in results[c]]
             fmt = "{:.2f}" if key == "secs" else "{:.0f}"
             cell = f"{fmt.format(np.mean(vals))} ({fmt.format(min(vals))}-{fmt.format(max(vals))})"
             cells.append(f"{cell:>{col}}")
         print(f"{label:{width}}" + "".join(cells))
-    print("-" * (width + col * 3))
+    print("-" * (width + col * len(CONDITIONS)))
     print("Retained = top-1 recall by key returns the right value at the end of the stream. Rewrites had no")
-    print("affect or surprise label; (a) infers surprise from value disagreement. Same stream and capacity for all.")
+    print("affect or surprise label. The oracle resolver answers from ground truth (an upper bound for the")
+    print("LLM resolver path); the fallback row uses no LLM. Same stream and capacity for all.")
     print(f"Total benchmark time: {time.time() - t0:.1f}s\n")
+    print("Before this change (commit 498cd88: valence-only salience, word-overlap contradictions):\n")
+    print(PRE_FIX + "\n")
 
 
 if __name__ == "__main__":
