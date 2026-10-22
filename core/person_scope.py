@@ -221,7 +221,8 @@ class PersonScope:
             if t.name in allowed:
                 reg.register(t)
         for t in (source.tools() if source is not None else ()):
-            if t.name in allowed and t.name not in reg and t.source != "reminders":
+            # Skills (core/skills.py) are the owner's own tools: never offered to a caller, whatever the operator allows.
+            if t.name in allowed and t.name not in reg and t.source not in ("reminders", "skill", "skills"):
                 reg.register(t)
         return reg
 

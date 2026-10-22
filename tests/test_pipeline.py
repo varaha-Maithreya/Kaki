@@ -46,7 +46,7 @@ else:
     print("  No persona.wav found, skipping voice cloning context.")
 
 print("\n[3/3] Running end-to-end inference...")
-test_text = "I would love to dive into your sales pipeline and hunt down those sweet, sweet new deals for you!"
+test_text = "I would love to help you sort out your week and find the things that matter most to you!"
 print(f"  User input: '{test_text}'")
 
 try:

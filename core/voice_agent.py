@@ -115,6 +115,8 @@ def main():
     
     # Initialize Pyramidal Memory Graph and Background Engines
     graph = MemoryGraph()
+    from core import identity
+    identity.seed_pyramid(graph)        # her origin story as a few axioms at the top (the owner's pyramid only)
     consolidator = MemoryConsolidator(graph, pipeline.llm)
     reconciler = AxiomReconciler(graph, pipeline.llm)
     archiver = MemoryArchiver(graph)
@@ -140,6 +142,7 @@ def main():
     inner.body = body
     
     interaction_count = 0
+    cycles_due = False
     
     history = []
     sys_prompt = (
@@ -352,6 +355,11 @@ def main():
             # Run background consolidation engines every 5 interactions
             interaction_count += 1
             if interaction_count % 5 == 0:
+                cycles_due = True
+            # These cycles call the model and nobody is waiting for them: while Kaki is over her budget they
+            # wait (frugal, never withholding help), and run once she has headroom again.
+            if cycles_due and not inner.frugal_plan().get("defer_background"):
+                cycles_due = False
                 print("\n[Background] Running memory consolidation and sleep cycles...")
                 consolidator.run_consolidation()
                 axioms_before = set(graph.levels.get(2, []))

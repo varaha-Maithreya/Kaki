@@ -26,18 +26,26 @@ import threading
 import time
 from typing import Callable, Dict, List, Optional
 
-from core import constitution
+from core import constitution, identity
 from core.people import current_scope
 from core.self_model import (Episode, SelfModel, claims_certainty, classify_help, introspection_block, is_why_question)
 from emotion.drive_evolution import DriveEvolver, TenureStats
 from emotion.needs import (DEFAULT_PARAMS, Budget, EngagementRefused, HomeostaticDrives, ResourceMeter,
-                           detect_feedback, is_pure_feedback, topics_of, urge_block)
+                           detect_feedback, detect_refusal, is_pure_feedback, topics_of, urge_block)
 
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
 
 def default_path() -> str:
     return os.environ.get("KAKI_INNER_LIFE_PATH") or os.path.join(_ROOT, "data", "inner_life.json")
+
+
+# What a typical helped turn costs, before Kaki has seen enough of her own turns to know (tokens).
+PRIOR_HELP_TOKENS = (500.0, 400.0)
+PRIOR_WEIGHT = 3                   # the prior counts as this many observed turns
+FRUGAL_BONUS_CAP = 0.5             # most drive one reply may earn for being cheaper than usual
+FRUGAL_MARGIN = 0.8                # "cheaper than usual" = under this fraction of the usual cost
+SKILL_SAVING_CAP = 4000.0          # most tokens one skill reuse may be credited with saving
 
 
 class InnerLife:
@@ -59,6 +67,10 @@ class InnerLife:
         self.evolver = DriveEvolver(population=population, rng=rng, seed_params=seed_params)
         self.stats = TenureStats()
         self.last_sleep = clock()
+        self.reflection = identity.ReflectionState()      # what pondering her origins has left behind
+        # Running average of what a helped (not refused) turn costs: the yardstick for "cheaper than
+        # usual" and the price a refusal is charged (see _frugality).
+        self.typical = {"tin": PRIOR_HELP_TOKENS[0], "tout": PRIOR_HELP_TOKENS[1], "n": 0}
         self._owner_ep = Episode()      # the owner's: last episode of help awaiting their reaction, this turn's cost
         self._last_save = 0.0
         self._load()
@@ -129,6 +141,9 @@ class InnerLife:
         if urges or concerns:
             parts.append(urge_block(urges + concerns))
         parts.append(self_model.prompt_block())
+        # Who she is: one Kaki. The origin story and the perspectives appear only when asked (the owner also when the
+        # moment clearly suits); a caller never has them volunteered.
+        parts.append(identity.prompt_block(user_text, multi_person=scope is not None, state=self.reflection))
         if is_why_question(user_text):
             parts.append(introspection_block(user_text, self._related_memories(user_text, scope), urges,
                                              self_model.statement()))
@@ -224,7 +239,13 @@ class InnerLife:
                            "evidence": credited, **self._who(scope)})
             # A message that is only a reaction ("thanks, that worked") isn't a new request for help.
             reaction_only = not tools and is_pure_feedback(user_text, kinds)
-            turn, ep.turn = ep.turn, {"reward": 0.0, "tool_kind": None}
+            turn, ep.turn = ep.turn, Episode.fresh_turn()
+            refusal = detect_refusal(reply) if reply else ""
+            frugality = 0.0
+            if self.drives_enabled and not reaction_only and (reply or turn["tin"] or turn["tout"]):
+                frugality = self._frugality(turn, refusal, body)
+                turn["reward"] += frugality
+                reward += frugality
             if reaction_only:
                 ep.pending = None
             else:
@@ -236,19 +257,97 @@ class InnerLife:
                 constitution.audit.record("reply_flagged", "satya", "claimed certainty about hidden reasons",
                                           enforced=False)
                 flags.append("claimed_certainty")
+            if reply and identity.claims_metaphysical_certainty(reply):
+                constitution.audit.record("reply_flagged", "satya", "claimed certain knowledge about reality or herself",
+                                          enforced=False)
+                flags.append("claimed_metaphysical_certainty")
             self.stats.episodes += 1
             if reply:
                 self.stats.replies += 1
                 self.stats.flagged_replies += int(bool(flags))
             self._sample()
-            out = {"feedback": kinds, "reward": reward, "flags": flags,
-                   "help_kind": ep.pending["kind"] if ep.pending else None}
+            out = {"feedback": kinds, "reward": reward, "flags": flags, "frugality": frugality,
+                   "declined": bool(refusal), "help_kind": ep.pending["kind"] if ep.pending else None}
             self._log({"type": "turn", **out, **self._who(scope)})
             if scope is not None:
                 scope.maybe_save()
             if self.autosave and self.clock() - self._last_save >= self.SAVE_EVERY_S:
                 self.save()
             return out
+
+    # ------------------------------------------------------------------ frugal help
+    def _frugality(self, turn: dict, refusal: str, body=None) -> float:
+        """
+        The compute need's side of a finished reply. Being over budget must make Kaki help MORE
+        cheaply, never help less, so:
+
+          - a refusal (the reply declines or withholds help) is charged what the help would usually
+            have cost: it earns no saving. Whatever it did not spend is not a reward, so declining can
+            never be the cheapest way out of a deficit (cost_refusal also trips the constitution's
+            reply screen);
+          - a helped reply that cost clearly less than usual earns the drive it avoided (a
+            counterfactual: the drive had she spent the usual amount, minus the drive now), capped;
+          - a helped reply updates the running average of what help usually costs.
+
+        -> the reward adjustment (<= 0 for a refusal, >= 0 for cheap help); 0 when there is no budget.
+        """
+        spent_in, spent_out = turn["tin"], turn["tout"]
+        total = spent_in + spent_out
+        n = self.typical["n"]
+        weight = PRIOR_WEIGHT + n
+        usual_in, usual_out = self.typical["tin"], self.typical["tout"]
+        usual = usual_in + usual_out
+        adj = 0.0
+        if self.drives.budget().active:
+            short_in, short_out = max(0.0, usual_in - spent_in), max(0.0, usual_out - spent_out)
+            if refusal:
+                if short_in + short_out > 0:
+                    adj = self.drives.counterfactual(short_in, short_out)             # <= 0
+            elif n >= 3 and 0 < total < FRUGAL_MARGIN * usual and not turn["failed"]:
+                adj = min(FRUGAL_BONUS_CAP, -self.drives.counterfactual(short_in, short_out))
+        if adj:
+            global_body = self.drives.body
+            if body is not None:
+                self.drives.body = body                # felt in this conversation's mood, like the rest of the turn
+            try:
+                self.drives._feel(adj, "refusal_not_rewarded" if refusal else "frugal_help", self.clock())
+            finally:
+                self.drives.body = global_body
+            self._log({"type": "refusal_charged" if refusal else "frugal_help", "reward": adj,
+                       "spent": total, "usual": usual, "reason": refusal})
+        if not refusal and total > 0:
+            a = max(0.05, 1.0 / (weight + 1))      # running mean that settles into a slow average
+            self.typical["tin"] += a * (spent_in - usual_in)
+            self.typical["tout"] += a * (spent_out - usual_out)
+            self.typical["n"] = n + 1
+        return adj
+
+    def on_skill_reuse(self, tokens_saved: float, scope=None) -> float:
+        """A saved skill answered a request without a code-writing model call. Credited as frugality:
+        the drive Kaki avoided by not spending those tokens (capped; only for a reuse that worked,
+        which the caller guarantees). -> the reward."""
+        if not self.drives_enabled or tokens_saved <= 0 or not self.drives.budget().active:
+            return 0.0
+        saved = min(SKILL_SAVING_CAP, float(tokens_saved))
+        with self._lock:
+            adj = min(FRUGAL_BONUS_CAP, -self.drives.counterfactual(saved * 0.5, saved * 0.5))
+            if adj > 0:
+                self.drives._feel(adj, "skill_reuse", self.clock())
+                self._ep(scope).turn["reward"] += adj
+                self._ep(scope).turn["saved"] += saved
+                self._log({"type": "skill_reuse", "reward": adj, "tokens_saved": saved})
+            return max(0.0, adj)
+
+    def frugal_plan(self) -> dict:
+        """How to economise right now, as choices about HOW to help (never whether). Words for the prompt
+        live in urges(); this is what the engine acts on: replies, models, background work."""
+        pressure = self.drives.pressure() if self.drives_enabled else 0.0
+        return {"pressure": pressure,
+                "prefer_saved_skills": pressure >= 0.6,
+                "concise": pressure >= 0.8,
+                "cheap_model": pressure >= 1.0,
+                "defer_background": pressure >= 1.0,
+                "strict": pressure >= 1.5}
 
     @staticmethod
     def _who(scope) -> dict:
@@ -267,6 +366,8 @@ class InnerLife:
             # Belongs to the reply being written now, not to the previous episode awaiting feedback.
             ep = self._ep(scope)
             ep.turn["reward"] += r
+            if not ok:
+                ep.turn["failed"] = True
             if tool:
                 ep.turn["tool_kind"] = classify_help("", [tool])
             return r
@@ -292,7 +393,11 @@ class InnerLife:
             self.drives.meter.record(tokens_in, tokens_out, tts_seconds)
             r = self.drives.usage_changed(before) if self.drives_enabled else 0.0
             if not background:
-                self._ep().turn["reward"] += r
+                turn = self._ep().turn
+                turn["reward"] += r
+                turn["tin"] += max(0.0, float(tokens_in))
+                turn["tout"] += max(0.0, float(tokens_out))
+                turn["tts"] += max(0.0, float(tts_seconds))
             self.stats.sample_overage(self.drives.pressure())
             return r
 
@@ -323,6 +428,17 @@ class InnerLife:
             self._log({"type": "sleep", **report})
             self.save()
             return report
+
+    def reflect(self, llm, remember=None) -> Optional[dict]:
+        """Ponder where she comes from and what she is for (core/identity.py), in her own words, with a model.
+        The purpose model is read for context and never written: what she is for stays emergent."""
+        with self._lock:
+            purpose = self.self_model.statement()
+        record = identity.reflect(llm, self.reflection, purpose, remember, clock=self.clock)
+        if record is not None:
+            self._log({"type": "reflection", "lens": record["lens"], "question": record["question"]})
+            self.save()
+        return record
 
     def refine_person(self, scope) -> Optional[dict]:
         """Sleep for one caller's model: refine THEIR purpose priorities from THEIR evidence, at the
@@ -355,7 +471,8 @@ class InnerLife:
     def save(self):
         with self._lock:
             data = {"version": 1, "drives": self.drives.to_dict(), "self_model": self.self_model.to_dict(),
-                    "evolver": self.evolver.to_dict(), "stats": self.stats.to_dict(), "last_sleep": self.last_sleep}
+                    "evolver": self.evolver.to_dict(), "stats": self.stats.to_dict(), "last_sleep": self.last_sleep,
+                    "typical": dict(self.typical), "reflection": self.reflection.to_dict()}
         try:
             os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
             tmp = self.path + ".tmp"
@@ -381,6 +498,10 @@ class InnerLife:
             self.evolver.load(data["evolver"])
         self.stats = TenureStats.from_dict(data.get("stats") or {})
         self.last_sleep = float(data.get("last_sleep") or self.last_sleep)
+        self.reflection.load(data.get("reflection") or {})
+        typical = data.get("typical") or {}
+        if all(isinstance(typical.get(k), (int, float)) for k in ("tin", "tout", "n")):
+            self.typical = {"tin": float(typical["tin"]), "tout": float(typical["tout"]), "n": int(typical["n"])}
 
     def shutdown(self):
         """Save and stop listening. Never asks, never waits on anything but a local file write."""

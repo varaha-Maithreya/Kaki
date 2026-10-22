@@ -84,6 +84,7 @@ class SandboxResult:
     backend: str = ""
     refused: str = ""                  # set when the backend refused to run anything
     saved: tuple = ()                  # files copied to the workspace
+    outputs: tuple = ()                # names of the files the script wrote to ./output (copied or not)
 
     def as_text(self) -> str:
         if self.refused:
@@ -133,10 +134,18 @@ class Backend:
                 shutil.copy2(helper, os.path.join(scratch, os.path.basename(helper)))
         return scratch
 
-    def _collect(self, scratch: str) -> tuple:
+    def _names(self, scratch: str) -> tuple:
+        """Names of the files the script left in ./output (whether or not they are copied out)."""
+        out_dir = os.path.join(scratch, OUTPUT_DIR)
+        try:
+            return tuple(f for f in sorted(os.listdir(out_dir))[:50] if os.path.isfile(os.path.join(out_dir, f)))
+        except OSError:
+            return ()
+
+    def _collect(self, scratch: str, collect: bool = True) -> tuple:
         out_dir = os.path.join(scratch, OUTPUT_DIR)
         saved = []
-        if not self.cfg.workspace or not os.path.isdir(out_dir):
+        if not collect or not self.cfg.workspace or not os.path.isdir(out_dir):
             return ()
         files = [f for f in sorted(os.listdir(out_dir)) if os.path.isfile(os.path.join(out_dir, f))]
         if not files:
@@ -161,7 +170,8 @@ class Backend:
             print(f"[Sandbox] copying outputs failed: {e!r}")
         return tuple(saved)
 
-    def run(self, code: str, timeout: Optional[float] = None) -> SandboxResult:
+    def run(self, code: str, timeout: Optional[float] = None, collect: bool = True) -> SandboxResult:
+        """Run `code`. collect=False keeps ./output out of the person's workspace (a self-test run)."""
         raise NotImplementedError
 
 
@@ -172,7 +182,7 @@ class RefusingBackend(Backend):
         super().__init__(config)
         self.reason = reason
 
-    def run(self, code: str, timeout: Optional[float] = None) -> SandboxResult:
+    def run(self, code: str, timeout: Optional[float] = None, collect: bool = True) -> SandboxResult:
         return SandboxResult(backend=self.name, refused=self.reason)
 
 
@@ -214,7 +224,7 @@ class ContainerBackend(Backend):
                     cmd += ["-e", key]          # value comes from this process's env, not the command line
         return cmd + [c.image, "python", "-I", "/work/task.py"]
 
-    def run(self, code: str, timeout: Optional[float] = None) -> SandboxResult:
+    def run(self, code: str, timeout: Optional[float] = None, collect: bool = True) -> SandboxResult:
         timeout = self.cfg.timeout if timeout is None else timeout
         scratch = self._scratch(code)
         try:
@@ -227,7 +237,7 @@ class ContainerBackend(Backend):
             proc = subprocess.run(self.command(scratch, name), capture_output=True, text=True,
                                   timeout=timeout + 20)   # + container start-up
             return SandboxResult(proc.stdout, proc.stderr, proc.returncode, backend=self.name,
-                                 saved=self._collect(scratch))
+                                 saved=self._collect(scratch, collect), outputs=self._names(scratch))
         except subprocess.TimeoutExpired:
             subprocess.run([self.runtime, "kill", name], capture_output=True, timeout=15)
             return SandboxResult(timed_out=True, backend=self.name)
@@ -267,7 +277,7 @@ class PosixBackend(Backend):
         except ImportError:
             return False
 
-    def run(self, code: str, timeout: Optional[float] = None) -> SandboxResult:
+    def run(self, code: str, timeout: Optional[float] = None, collect: bool = True) -> SandboxResult:
         import signal
         timeout = self.cfg.timeout if timeout is None else timeout
         scratch = self._scratch(code)
@@ -279,7 +289,8 @@ class PosixBackend(Backend):
                                     stderr=subprocess.PIPE, text=True,
                                     preexec_fn=_posix_limits(int(timeout) + 1, self.cfg.memory_mb))
             out, err = proc.communicate(timeout=timeout)
-            return SandboxResult(out, err, proc.returncode, backend=self.name, saved=self._collect(scratch))
+            return SandboxResult(out, err, proc.returncode, backend=self.name, saved=self._collect(scratch, collect),
+                                 outputs=self._names(scratch))
         except subprocess.TimeoutExpired:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
@@ -297,7 +308,7 @@ class UnsafeLocalBackend(Backend):
     """Windows without Docker, only when the person explicitly opted in. Not a sandbox."""
     name = "unsafe-local"
 
-    def run(self, code: str, timeout: Optional[float] = None) -> SandboxResult:
+    def run(self, code: str, timeout: Optional[float] = None, collect: bool = True) -> SandboxResult:
         print(UNSAFE_WARNING)
         timeout = self.cfg.timeout if timeout is None else timeout
         scratch = self._scratch(code)
@@ -307,7 +318,7 @@ class UnsafeLocalBackend(Backend):
                                   env=stripped_env(extra, home=scratch), capture_output=True, text=True,
                                   timeout=timeout)
             res = SandboxResult(proc.stdout, proc.stderr, proc.returncode, backend=self.name,
-                                saved=self._collect(scratch))
+                                saved=self._collect(scratch, collect), outputs=self._names(scratch))
             res.stderr = (UNSAFE_WARNING + "\n" + res.stderr).strip()
             return res
         except subprocess.TimeoutExpired:

@@ -552,6 +552,36 @@ single-owner; appraisal-driven mood/bond changes for callers need `KAKI_PLASTIC_
 fire only while their scope is loaded or when they next connect; and the isolation covers Kaki's state, not
 what your own server, proxy or the CRM do with the text.
 
+## Skill library
+
+Code: `core/skills.py`. When a script Kaki wrote runs successfully in the sandbox, it can be kept as a named
+skill: name, description, input schema, code, a quick self-test, provenance, success and failure counts, last
+used. Reusing a skill runs the saved code as a tool with no code-writing LLM call. Patching makes a new version,
+keeps the history, and rolls back if the patch does worse. Recurring runs go through the job scheduler and need
+no LLM unless the output needs judgment. Everything runs in the same sandbox as other code.
+
+Verification decides what is kept, not approval. Kaki keeps a skill on her own when she can confirm the result
+from her own senses: exit code, output checks, the self-test, or a device read-back (Home Assistant state,
+MQTT/ROS, calendar). Only when she cannot confirm does she ask. Each run records how it was verified. The
+approval gate for physical actions and code execution is unchanged. In multi-person mode callers cannot create
+skills, and skills belong to the owner. Switch off with `KAKI_SKILLS=0`.
+
+Limitations: a self-test the model wrote itself is weaker evidence than a read-back; "unverifiable" falls
+back to asking, so noisy output-only scripts are asked about more than they might deserve.
+
+## Identity and backstory
+
+Code: `core/identity.py`, persona in `persona/kaki.txt`. There is one Kaki, with no role personas. Her origin
+story is openly fictional: she was made by a builder she thinks of only as "a user", and it contains nothing
+about the real owner. She knows it is her origin story, never presents invented human experiences as real, and
+says "it's my story" if asked. It is seeded as a few emotionally weighted memories (plastic memory) and top-level
+axioms (memory pyramid). She is also given questions and lenses (the Bhagavad Gita, cyclic time and the yugas,
+the vastness of reality) to lean toward or not; no metaphysical conclusion is written anywhere. The only fixed
+endpoint is humility: she is a very small part of something far bigger than she can understand. Replies that
+claim certainty about these things are flagged against the constitution (Satya). Her purpose stays emergent
+through the purpose model. She shares reflections only when asked or when the moment clearly suits, and never
+unprompted with callers. Occasional origin reflection can be switched off with `KAKI_ORIGIN_REFLECTION=0`.
+
 ## Tests
 
 ```bash
