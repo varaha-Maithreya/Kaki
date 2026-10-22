@@ -95,10 +95,13 @@ class ReminderStore:
 
 
 class ReminderScheduler:
-    """Checks the store every `interval` seconds on a daemon thread and hands due reminders to `on_due`."""
+    """Checks the store every `interval` seconds on a daemon thread and hands due reminders to `on_due`.
+    `on_tick` (optional) runs after every check: the engine uses it for other background work, such as
+    letting the emotion-gated memory sleep while Kaki is idle."""
 
-    def __init__(self, store: ReminderStore, on_due: Callable[[dict], None], interval: float = 10.0):
-        self.store, self.on_due, self.interval = store, on_due, interval
+    def __init__(self, store: ReminderStore, on_due: Callable[[dict], None], interval: float = 10.0,
+                 on_tick: Optional[Callable[[], None]] = None):
+        self.store, self.on_due, self.interval, self.on_tick = store, on_due, interval, on_tick
         self._stop = threading.Event()
         self._thread = None
 
@@ -124,6 +127,11 @@ class ReminderScheduler:
     def _loop(self):
         while True:
             self.tick()
+            if self.on_tick is not None:
+                try:
+                    self.on_tick()
+                except Exception as e:
+                    print(f"[Reminders] background task failed: {e!r}")
             if self._stop.wait(self.interval):
                 return
 

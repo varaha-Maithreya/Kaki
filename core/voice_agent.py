@@ -1,6 +1,10 @@
 """
 The console voice agent: microphone -> STT -> emotion/memory -> tools or the CRM brain -> CSM voice.
 
+After appraisal, each user turn is also learned by the emotion-gated plastic memory (memory/
+plastic_memory.py) with the current valence, arousal and surprise, and what it recalls goes into the
+brain's prompt next to the memory pyramid. It sleeps (consolidates) in the background when Kaki is idle.
+
 Reasoning side jobs (appraisal, memory consolidation, tool routing, the code-writing fallback) use
 the helper LLM chosen in Settings > Brain, so any provider works. Tool calls that need approval are
 shown here and run only after you type "yes".
@@ -107,6 +111,11 @@ def main():
     archiver = MemoryArchiver(graph)
     dreamer = GeneticDreamEngine(graph)
     puppeteer = AudioPuppeteer(mind, pipeline.csm)
+
+    # Emotion-gated plastic memory (None when turned off). Its sleep phase runs on the engine's
+    # background tick and protects pyramid events whose plastic twin has hardened.
+    plastic = engine.memory_hook()
+    engine.pyramid = graph
     
     interaction_count = 0
     
@@ -217,6 +226,14 @@ def main():
             
             # Retrieve multidimensional memory context based on current semantic/emotional/entity state
             memory_context = graph.retrieve_context(user_embed, emotion_weights, set(entities))
+
+            # Emotion-gated plastic memory: recall what stuck, then learn this moment with the current
+            # affect as the learning signal (surprise from appraisal, or novelty when appraisal failed).
+            engine.mark_activity()
+            plastic_context, learned = plastic.turn(user_text, affect, emotion_weights, new_id) if plastic else ("", None)
+            if learned is not None:
+                print(f"[Plastic memory]: {learned.action} (rate {learned.rate:.2f}, salience {learned.salience:.2f}, "
+                      f"surprise {learned.surprise:.2f})")
             
             # 4. Format the new emotional state for the system prompt
             emotional_injection = prompt_formatter.generate_system_injection()
@@ -225,7 +242,8 @@ def main():
             # 2. Sensation & Construct
             # Tools already ran if the routing pass picked any; otherwise the code fallback or the CRM brain answers
             route = route_future.result()
-            
+            text_response = None
+
             with speak_lock:     # a reminder waits until this turn has been spoken
                 if route["mode"] == "tools":
                     text_response = route["reply"]
@@ -245,7 +263,8 @@ def main():
 
                     # We inject the RAG memory graph, transient mood, and long-term relationship bond
                     contextual_prompt = "\n".join(
-                        [memory_context, relationship_injection, emotional_injection, "", f"User: {user_text}"])
+                        [memory_context, plastic_context, relationship_injection, emotional_injection, "",
+                         f"User: {user_text}"])
                     reply_parts = []
 
                     def crm_text_stream():
@@ -277,6 +296,10 @@ def main():
 
                 # Finish speaking before listening again, so the mic doesn't hear Kaki herself.
                 player.wait()
+
+            if learned is not None and text_response:
+                plastic.memory.attach_reply(learned.id, text_response)
+            engine.mark_activity()
 
             # Keep sliding window capped at 20 messages (10 exchanges)
             if len(chat_history_window) > 20:

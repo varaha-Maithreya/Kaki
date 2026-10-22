@@ -1,5 +1,5 @@
 """
-Settings chosen in the GUI (brain provider, keys, where the voice runs, tools), saved to kaki_settings.json.
+Settings chosen in the GUI (brain provider, keys, where the voice runs, tools, memory), saved to kaki_settings.json.
 
 Precedence: values saved from the GUI win; empty values fall back to environment variables / .env,
 so headless setups (Docker, CI, the old .env workflow) keep working. Secrets never leave this
@@ -89,11 +89,21 @@ def _defaults() -> dict:
             "calendar": {"url": "", "username": "", "password": "", "calendar": ""},
             "mcp_servers": [],
         },
+        # Emotion-gated plastic memory (memory/plastic_memory.py). None = use the environment / default.
+        "memory": {"emotion_gated": None, "consolidate_minutes": None},
     }
 
 
 def _env_bool(name: str) -> bool:
     return (get_env(name) or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(get_env(name) or default)
+    except ValueError:
+        print(f"[Settings] ignoring {name}: not a number")
+        return float(default)
 
 
 def _env_mcp_servers() -> list:
@@ -222,6 +232,27 @@ class Settings:
         t["code_exec"] = get_env("KAKI_ENABLE_CODE_EXEC") == "1"
         return t
 
+    def memory_config(self) -> dict:
+        """
+        Emotion-gated memory settings with environment fallbacks. On by default: it only stores what is
+        said to Kaki, on this machine (data/ is git-ignored), needs nothing beyond numpy, and is bounded
+        in size. KAKI_PLASTIC_MEMORY=0 (or "emotion_gated": false in the GUI settings) turns it off.
+        """
+        with self._lock:
+            m = dict(self.data.get("memory") or {})
+        enabled = m.get("emotion_gated")
+        if enabled is None:
+            enabled = (get_env("KAKI_PLASTIC_MEMORY") or "1").strip().lower() not in ("0", "false", "no", "off")
+        minutes = m.get("consolidate_minutes") or _env_float("KAKI_PLASTIC_CONSOLIDATE_MINUTES", 30)
+        return {
+            "emotion_gated": bool(enabled),
+            "consolidate_minutes": max(1.0, float(minutes)),
+            "idle_seconds": max(0.0, _env_float("KAKI_PLASTIC_IDLE_SECONDS", 120)),
+            "capacity": max(10, int(_env_float("KAKI_PLASTIC_CAPACITY", 2000))),
+            "path": get_env("KAKI_PLASTIC_PATH") or os.path.join(_ROOT, "data", "plastic_memory.npz"),
+            "appraise": _env_bool("KAKI_PLASTIC_APPRAISE"),
+        }
+
     def public(self) -> dict:
         """What the browser may see: everything except secrets, which become masked hints."""
         with self._lock:
@@ -300,6 +331,9 @@ class Settings:
             if "tools" in patch:
                 _update_tools(d["tools"], patch["tools"])
 
+            if "memory" in patch:
+                _update_memory(d["memory"], patch["memory"])
+
             changed = {k for k in d if d[k] != before.get(k)}
             if changed:
                 self._save()
@@ -311,6 +345,24 @@ def _short_str(value, limit: int = 256) -> str:
     if len(value) > limit or any(c in value for c in "\r\n\x00"):
         raise ValueError("Text settings must be one line and not too long")
     return value
+
+
+def _update_memory(m: dict, patch):
+    """Validate the "memory" part of a settings patch. null restores the environment default."""
+    if not isinstance(patch, dict):
+        raise ValueError("memory must be an object")
+    if "emotion_gated" in patch:
+        value = patch["emotion_gated"]
+        if value is not None and not isinstance(value, bool):
+            raise ValueError("memory.emotion_gated must be true, false or null")
+        m["emotion_gated"] = value
+    if "consolidate_minutes" in patch:
+        value = patch["consolidate_minutes"]
+        if value is not None:
+            value = float(value)
+            if not 1 <= value <= 24 * 60:
+                raise ValueError("memory.consolidate_minutes must be between 1 and 1440")
+        m["consolidate_minutes"] = value
 
 
 def _update_tools(t: dict, patch):

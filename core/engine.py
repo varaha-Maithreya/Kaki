@@ -11,6 +11,8 @@ joins them. Everything the GUI changes goes through here, live, without restarti
     engine.busy                                      # True while a reply is streaming
     engine.tools / engine.approvals                  # tool registry + approval gate (tools/)
     engine.approve(pending_id)                       # run an action the person approved in the app
+    engine.memory_hook()                             # emotion-gated memory (None when turned off)
+    engine.maybe_consolidate()                       # let that memory sleep, if Kaki has been idle long enough
 
 Loading the local voice model takes a while, so it happens on a background thread: the server (and
 the GUI) are up instantly, and the status endpoint reports progress.
@@ -29,6 +31,7 @@ from tools.registry import ApprovalGate, ToolRegistry, ToolResult
 BRAIN_KEYS = ("brain", "providers")
 VOICE_KEYS = ("voice",)
 TOOL_KEYS = ("tools",)
+MEMORY_KEYS = ("memory",)
 MAX_NOTIFICATIONS = 50
 
 
@@ -54,6 +57,15 @@ class Engine:
         self._scheduler = None
         self.notifications = deque(maxlen=MAX_NOTIFICATIONS)
         self._listeners = []
+        # Emotion-gated memory: built on first use, shared by the web brain and the console agent.
+        self._memory_hook = None
+        self._memory_path = None
+        self._body = None                     # SimulatedBody / EmotionalMind for paths without their own
+        self._mind = None
+        self._last_activity = time.time()
+        self._sleep_lock = threading.Lock()
+        self._memory_build_lock = threading.Lock()
+        self.pyramid = None                   # the console agent's MemoryGraph, when it runs
 
     # ------------------------------------------------------------------ pipeline
     @property
@@ -91,6 +103,13 @@ class Engine:
         """Stop background work (reminder checks, MCP server processes). Safe to call more than once."""
         if self._scheduler is not None:
             self._scheduler.stop()
+        hook = self._memory_hook
+        if hook is not None:
+            try:
+                hook.flush()
+                hook.memory.save()
+            except Exception as e:
+                print(f"[Engine] saving memory failed: {e!r}")
         with self._lock:
             mcp, self._mcp = self._mcp, None
         if mcp is not None:
@@ -102,6 +121,8 @@ class Engine:
         changed = set(result["changed"])
         if changed & set(TOOL_KEYS):
             self._rebuild_tools()
+        if changed & set(MEMORY_KEYS):
+            print(f"[Engine] emotion-gated memory: {'on' if self.settings.memory_config()['emotion_gated'] else 'off'}")
         if changed & set(BRAIN_KEYS):
             self._rebuild_brain()
         if changed & set(VOICE_KEYS) or ("onboarded" in changed and self.tts is None):
@@ -120,7 +141,7 @@ class Engine:
         try:
             if not pid:
                 raise LLMError("Choose a brain for Kaki.", "Open Settings > Brain and pick a provider.")
-            brain = build_brain(self.settings, self._system_prompt, toolbox=self.toolbox)
+            brain = build_brain(self.settings, self._system_prompt, toolbox=self.toolbox, memory=self.memory_hook)
         except LLMError as e:
             err = (str(e), e.hint)
         except RuntimeError as e:        # CrmBrain without its bridge secret
@@ -202,11 +223,88 @@ class Engine:
     def deny(self, pending_id: str) -> bool:
         return self.approvals.take(pending_id) is not None
 
+    # ------------------------------------------------------------------ emotion-gated memory
+    def memory_hook(self):
+        """The shared EmotionGatedMemory, or None when the feature is turned off (read every turn,
+        so toggling it in settings applies live)."""
+        cfg = self.settings.memory_config()
+        if not cfg["emotion_gated"]:
+            return None
+        with self._lock:
+            if self._memory_hook is not None and self._memory_path == cfg["path"]:
+                return self._memory_hook
+        # Built outside the engine lock: the first build may load the embedding model (seconds).
+        with self._memory_build_lock:
+            if self._memory_hook is None or self._memory_path != cfg["path"]:
+                from memory.plastic_memory import EmotionGatedMemory, PlasticConfig, PlasticMemory
+                pm = PlasticMemory(cfg["path"], PlasticConfig(capacity=cfg["capacity"]))
+                hook = EmotionGatedMemory(pm, affect=self._affect, appraise=self._appraise if cfg["appraise"] else None)
+                with self._lock:
+                    self._memory_hook, self._memory_path = hook, cfg["path"]
+                print(f"[Engine] emotion-gated memory: {len(pm)} memories in {cfg['path']}")
+            return self._memory_hook
+
+    def _affect(self) -> dict:
+        """Current valence/arousal for turns that don't bring their own (the web brain)."""
+        with self._lock:
+            if self._body is None:
+                from emotion.emotional_mind import EmotionalMind, Personality
+                from emotion.simulated_body import SimulatedBody
+                self._body = SimulatedBody()
+                self._mind = EmotionalMind(self._body, Personality())
+            body = self._body
+        return body.get_affect()
+
+    def _appraise(self, text: str):
+        """Opt-in (KAKI_PLASTIC_APPRAISE=1) appraisal for the web brain: one helper-LLM call per turn,
+        off the reply path, which also moves the simulated body like the console agent does."""
+        helper = self.helper_llm()
+        if helper is None:
+            return None
+        from emotion.appraisal_engine import AppraisalEngine
+        from emotion.emotional_mind import Stimulus
+        emotions, _ = AppraisalEngine(helper).evaluate_input(text)
+        self._affect()                                    # makes sure body and mind exist
+        self._mind.recall_memory(Stimulus(emotions))
+        return emotions
+
+    def mark_activity(self):
+        """A conversation turn just happened (sleep waits for a quiet spell after the last one)."""
+        self._last_activity = time.time()
+
+    def maybe_consolidate(self, now: Optional[float] = None) -> Optional[dict]:
+        """
+        Run the memory's sleep phase if it's due: not more often than every consolidate_minutes, only
+        after idle_seconds without a turn, and never while a reply is streaming. -> report or None.
+        """
+        hook = self.memory_hook()
+        if hook is None:
+            return None
+        from memory.plastic_memory import SleepGate
+        cfg = self.settings.memory_config()
+        gate = SleepGate(cfg["consolidate_minutes"] * 60, cfg["idle_seconds"])
+        now = time.time() if now is None else now
+        if not gate.due(now, hook.memory.last_consolidated, self._last_activity, self.busy):
+            return None
+        if not self._sleep_lock.acquire(blocking=False):
+            return None                                   # already sleeping
+        try:
+            report = hook.memory.consolidate(now=now, pyramid=self.pyramid)
+        finally:
+            self._sleep_lock.release()
+        print(f"[Memory] slept: replayed {report['replayed']}, merged {report['merged']}, "
+              f"hardened {report['hardened']}, forgot {report['forgotten']}, {report['traces']} memories")
+        return report
+
+    def _background_tick(self):
+        self.maybe_consolidate()
+
     # ------------------------------------------------------------------ reminders / notifications
     def _start_reminders(self):
         from tools.reminders import ReminderScheduler
         if self._scheduler is None:
-            self._scheduler = ReminderScheduler(self.reminder_store(), self._on_reminder_due)
+            self._scheduler = ReminderScheduler(self.reminder_store(), self._on_reminder_due,
+                                                on_tick=self._background_tick)
             self._scheduler.start()
 
     def _on_reminder_due(self, reminder: dict):
@@ -387,6 +485,8 @@ class Engine:
             brain.set_system_prompt(self._system_prompt)
 
     def _run_idle_actions(self):
+        """The pipeline's on_idle hook: a reply just finished. Run deferred actions, note the turn (so
+        memory sleep waits for a quiet spell) and give the sleep phase a chance if it's overdue."""
         with self._lock:
             actions, self._idle_actions = self._idle_actions, []
         for action in actions:
@@ -394,6 +494,11 @@ class Engine:
                 action()
             except Exception as e:
                 print(f"[Engine] deferred action failed: {e!r}")
+        self.mark_activity()
+        try:
+            self.maybe_consolidate()
+        except Exception as e:
+            print(f"[Engine] memory sleep failed: {e!r}")
 
     # ------------------------------------------------------------------ status
     def status(self) -> dict:
