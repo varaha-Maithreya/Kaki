@@ -407,3 +407,181 @@ def test_web_appraisal_is_opt_in_and_moves_the_body(tmp_path, monkeypatch):
     res = hook.observe("Divya got into IIT!")
     assert res.surprise == pytest.approx(0.7)
     assert e._affect()["valence"] > base
+
+
+# ---------------------------------------------------------------------- prediction error & contradictions
+from emotion.emotional_mind import EmotionalMind, Personality, Stimulus, prediction_error_triggers    # noqa: E402
+from emotion.simulated_body import SimulatedBody                                                       # noqa: E402
+from memory.memory_pyramid import AxiomReconciler, prepare_memory_for_prompt, SynapseTranslator        # noqa: E402
+from memory.plastic_memory import ContradictionResolver                                                # noqa: E402
+
+
+class JudgeLLM:
+    """Answers the pyramid's contradiction prompt with a fixed action; records every prompt."""
+
+    def __init__(self, action="merge", merged="User used to like blue, but now likes red"):
+        self.action, self.merged, self.prompts = action, merged, []
+
+    def chat(self, messages, tools=None):
+        self.prompts.append(messages[0]["content"])
+        return {"content": json.dumps({"action": self.action, "merged_axiom": self.merged})}
+
+
+class CountingBody:
+    def __init__(self):
+        self.fired = []
+
+    def trigger_prediction_error(self, severity, source="appraisal"):
+        self.fired.append((round(severity, 3), source))
+
+    def get_affect(self):
+        return {"valence": 0.1, "arousal": -0.2}
+
+
+def test_prediction_error_is_salient_by_itself_but_novelty_is_not():
+    pm = make()
+    assert pm.salience(0.0, 0.9) > 0.85 and pm.salience(0.0, 0.0) == pytest.approx(pm.cfg.salience_floor)
+    surprised = pm.write("the electrician says the whole house needs rewiring", valence=0.0, surprise=0.9)
+    novel = pm.write("we discussed a completely new topic about kites", valence=0.0)        # no appraisal
+    assert novel.novelty > 0.9 and novel.salience == pytest.approx(pm.cfg.salience_floor)
+    assert pm.strength(surprised.id) > 3 * pm.strength(novel.id)
+
+
+def test_body_spike_since_last_turn_counts_as_surprise(tmp_path):
+    body = SimulatedBody(state_file=str(tmp_path / "affect.json"))
+    hook = EmotionGatedMemory(make(), body=body)
+    calm = hook.observe("the tea was fine today", affect={"valence": 0.0, "arousal": 0.0})
+    body.trigger_prediction_error(0.9)                 # e.g. the CRM brain just failed
+    shocked = hook.observe("the tea kettle broke", affect={"valence": 0.0, "arousal": 0.0})
+    assert shocked.salience > 0.8 > calm.salience
+    body.trigger_prediction_error(0.9, source="memory")
+    later = hook.observe("the tea is brewing again", affect={"valence": 0.0, "arousal": 0.0})
+    assert later.salience < 0.3                        # memory's own spikes don't feed back as surprise
+
+
+def test_resolver_is_only_asked_when_similarity_crosses_the_prefilter():
+    llm = JudgeLLM("merge")
+    pm = make()
+    pm.resolver = ContradictionResolver(llm, min_interval_s=0)
+    pm.write("my favourite colour is blue", valence=0.5)
+    pm.write("the cat knocked over a plant", valence=0.0)                 # unrelated: no call
+    assert llm.prompts == []
+    res = pm.write("my favourite colour is red", valence=0.0)
+    assert len(llm.prompts) == 1 and 'Old Memory: "my favourite colour is blue"' in llm.prompts[0]
+    assert "chronological truth" in llm.prompts[0]                        # the pyramid's own prompt
+    assert res.action == "rewrote" and res.resolved_by == "llm" and res.prediction_error >= pm.cfg.contradiction_pe
+    assert res.salience > 0.8                                             # salient because it contradicted
+    assert pm.get(res.id).summary == "User used to like blue, but now likes red"
+    hits = pm.retrieve("what is my favourite colour", reinforce=False)
+    assert [h.text for h in hits][:1] == ["my favourite colour is red"]
+    assert all(h.text != "my favourite colour is blue" for h in hits)    # stale value suppressed
+    assert "history: User used to like blue" in pm.context("my favourite colour")
+
+
+def test_resolver_same_reinforces_and_keep_both_stores_independently():
+    pm = make()
+    pm.resolver = ContradictionResolver(JudgeLLM("discard_new"), min_interval_s=0)
+    a = pm.write("Ravi goes to the gym on Thursdays", valence=0.3)
+    same = pm.write("Ravi goes to the gym on Thursdays, as usual", valence=0.3)
+    assert same.action == "reinforced" and same.id == a.id and same.verdict == "same" and len(pm) == 1
+    pm.resolver = ContradictionResolver(JudgeLLM("keep_both"), min_interval_s=0)
+    both = pm.write("Ravi goes to the gym on Thursdays with Kiran", valence=0.3)
+    assert both.action == "new" and not both.softened and not pm.get(a.id).superseded_by
+
+
+def test_resolver_rate_limit_and_missing_llm_fall_back_to_the_heuristic():
+    clock = Clock()
+    llm = JudgeLLM("merge")
+    pm = make(clock)
+    pm.resolver = ContradictionResolver(llm, min_interval_s=60, max_per_hour=10, clock=clock)
+    pm.write("12C", key="Ravi's flat number")
+    first = pm.write("4B", key="Ravi's flat number")
+    assert first.resolved_by == "llm" and len(llm.prompts) == 1
+    second = pm.write("9A", key="Ravi's flat number")                    # 0 s later: rate-limited
+    assert len(llm.prompts) == 1 and second.resolved_by == "heuristic" and second.action == "rewrote"
+    assert pm.resolver.stats["rate_limited"] == 1
+
+    none = make()
+    none.resolver = ContradictionResolver(lambda: None)                   # no helper LLM configured
+    none.write("blue", key="car colour")
+    res = none.write("bright red", key="car colour")
+    assert res.resolved_by == "heuristic" and res.action == "rewrote"
+
+
+def test_stale_value_stays_hidden_even_after_its_replacement_is_gone():
+    clock = Clock()
+    pm = make(clock)
+    old = pm.write("12C", key="Ravi's flat number", valence=0.9, arousal=0.5)
+    pm.get(old.id).viscosity = 8.0
+    new = pm.write("4B", key="Ravi's flat number")
+    assert pm.get(old.id).superseded_by == new.id
+    pm._keep(np.array([t.id != new.id for t in pm.traces]))               # the update is evicted
+    assert pm.retrieve("Ravi's flat number", reinforce=False) == []
+    assert pm.retrieve("Ravi's flat number", reinforce=False, include_superseded=True)[0].id == old.id
+
+
+def test_emotional_mind_uses_the_shared_prediction_error_rule():
+    body = CountingBody()
+    body.trigger_reward = body.trigger_punishment = lambda amount: None
+    mind = EmotionalMind(body, Personality())
+    emotions = {"joy": 0.6, "sadness": 0.6, "surprise": 0.5}
+    mind.recall_memory(Stimulus(emotions))
+    assert [s for s, _ in body.fired] == [round(x, 3) for x in prediction_error_triggers(emotions)] == [0.6, 0.5]
+
+
+def test_confirmed_contradiction_fires_the_body_once():
+    body = CountingBody()
+    hook = EmotionGatedMemory(make(), body=body)
+    hook.memory.resolver = ContradictionResolver(JudgeLLM("merge"), min_interval_s=0)
+    hook.observe("my favourite colour is blue", affect={"valence": 0.5, "arousal": 0.0})
+    hook.observe("the cat knocked over a plant", affect={})               # nothing to contradict
+    assert body.fired == []
+    # No appraisal this turn: EmotionalMind fired nothing, so memory sends the whole prediction error.
+    res = hook.observe("my favourite colour is red", affect={})
+    assert res.softened and body.fired == [(0.8, "memory")]
+    body.fired.clear()
+
+    hook2 = EmotionGatedMemory(make(), body=body)
+    hook2.observe("my favourite colour is blue", affect={"valence": 0.5})
+    res = hook2.observe("my favourite colour is red", affect={}, surprise=None,
+                        emotions={"surprise": 0.9})                        # appraisal already fired 0.9
+    assert res.softened and body.fired == []                                # no double firing
+    res = hook2.observe("my favourite colour is green", affect={}, emotions={"surprise": 0.6})
+    assert res.softened and body.fired == []                                # 0.6 >= this contradiction's 0.6
+
+    hook3 = EmotionGatedMemory(make(), body=body)
+    hook3.memory.resolver = ContradictionResolver(JudgeLLM("merge"), min_interval_s=0)
+    hook3.observe("my favourite colour is blue", affect={"valence": 0.5})
+    res = hook3.observe("my favourite colour is red", affect={}, emotions={"surprise": 0.4, "joy": 0.1})
+    assert res.softened and res.prediction_error == pytest.approx(0.8)
+    assert body.fired == [(0.4, "memory")]                                  # only the part not yet fired
+
+
+def test_plastic_contradiction_marks_the_linked_pyramid_event():
+    graph = MemoryGraph()
+    node = PyramidNode("lvl0_old", 0, "User said: my favourite colour is blue", [0.0], {}, set())
+    graph.add_node(node)
+    hook = EmotionGatedMemory(make(), pyramid=graph)
+    hook.observe("my favourite colour is blue", affect={"valence": 0.5}, pyramid_id="lvl0_old")
+    res = hook.observe("my favourite colour is red", affect={}, emotions={"surprise": 0.9})
+    assert res.softened and node.superseded
+    assert prepare_memory_for_prompt(node, SynapseTranslator()).endswith("(since updated)")
+
+
+def test_pyramid_axiom_merge_supersedes_matching_plastic_traces():
+    graph = MemoryGraph()
+    hook = EmotionGatedMemory(make())
+    stale = hook.observe("I am a strict vegetarian and never eat meat", affect={"valence": 0.6})
+    other = hook.observe("my sister Divya studies at IIT", affect={"valence": 0.6})
+    old_ax = PyramidNode("lvl2_a", 2, "User is a strict vegetarian who never eats meat", [1.0, 0.0], {}, set())
+    new_ax = PyramidNode("lvl2_b", 2, "User has started eating chicken and fish", [0.9, 0.1], {}, set())
+    graph.add_node(old_ax)
+    graph.add_node(new_ax)
+    rec = AxiomReconciler(graph, JudgeLLM("merge", "User used to be a strict vegetarian, but now eats chicken and fish"))
+    rec.on_merge.append(hook.pyramid_merged)
+    rec.evaluate_new_axiom(new_ax)
+    assert old_ax.level == -1 and new_ax.level == -1                       # the pyramid merged them
+    pm = hook.memory
+    assert pm.get(stale.id).superseded_by and not pm.get(other.id).superseded_by
+    hits = pm.retrieve("vegetarian meat chicken", reinforce=False)
+    assert hits and hits[0].text.startswith("User used to be a strict vegetarian") and hits[0].source == "pyramid"
