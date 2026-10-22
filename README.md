@@ -150,6 +150,96 @@ The memory pyramid (`memory/memory_pyramid.py`) uses `memory/embeddings.py`:
 
 Set `KAKI_EMBED_BACKEND=hash` to force the fallback (the tests do).
 
+## Emotion-gated memory
+
+Kaki's emotion system (`emotion/`) used to change only her tone. Now it also changes what she
+learns and how firmly she holds on to it. `memory/plastic_memory.py` is a fast associative memory
+in which affect is the learning signal, in the way dopamine and other neuromodulators are in brains.
+It runs next to the memory pyramid and doesn't replace it. It needs only numpy.
+
+**Sparse codes, from the fruit fly.** In a fly's mushroom body, a few dozen smell channels fan out
+through random wiring to about 2,000 Kenyon cells, and only around 5% of them fire for any one smell.
+Kaki does the same with text. The embedding of a message goes through a fixed random wiring into
+4,096 cells, and the 5% most active stay on (k-winners-take-all). Related messages switch on
+overlapping cells and unrelated ones barely overlap, so a new memory disturbs old ones very little.
+The wiring comes from a fixed seed, so a given text gets the same code in every process and after
+every restart.
+
+**A three-factor learning rule.** Each memory trace has a weight on each of its active cells. A
+weight changes by *learning rate × pre (cell active) × post (this trace) × modulator*, which is
+the dopamine-gated rule the fly uses:
+- Valence sets salience. A strongly positive or negative moment gets encoded strongly, and a
+  near-neutral one weakly (still stored, but it fades and gets pushed out first).
+- High arousal and high surprise make memory more plastic. They raise the learning rate and soften
+  resistance to change for that moment. Surprise comes from the appraisal (its surprise score, or a
+  clash of positive and negative feelings). When appraisal gives nothing, surprise is novelty: how
+  little the message overlaps with anything already stored.
+- When Kaki is calm (low arousal), learning runs at the normal rate.
+
+**Viscosity: memories harden, and a shock softens them.** Every trace has a *viscosity*, which is
+its resistance to change. Viscosity goes up each time the trace is used (recalled into a reply, or
+said again) and each night of "sleep" it survives, more for salient or useful traces. Hardened
+traces decay far more slowly: the decay rate is divided by 1 + 2 × viscosity. They also resist
+being overwritten. A strong surprise about something a trace already covers (same topic,
+conflicting content, as in "my favourite colour is red now") melts that trace's viscosity and
+weakens the cells the two share. The newer version then wins and the old one is marked "earlier,
+since updated". A mild contradiction leaves a hardened memory alone, while a real shock moves it.
+This is stress-softening, like a shear-thinning fluid.
+
+**Forgetting.** Weights decay over time. A trace that hasn't hardened halves in about 35 hours,
+and a hardened one can last months. Traces too weak to matter are dropped. When the store is full
+(2,000 traces by default), the weakest, least viscous, least salient trace is removed first.
+
+**Sleep.** While Kaki is idle, the engine's background tick runs `consolidate()`, which replays
+everything written or used since the last sleep. It merges near-duplicates and hardens traces by
+how salient and how useful they were. It weakens traces that a later surprise superseded. It also
+marks the memory-pyramid events linked to hardened traces as recently used, which keeps them from
+being archived by the pyramid's forgetting curve. Sleep happens at most once every 30 minutes, only
+after 2 minutes with no conversation, and never while a reply is streaming.
+
+**Where it's wired in.** In the console voice agent (`core/voice_agent.py`), each user turn is
+learned right after appraisal, using the current valence, arousal and surprise. What the memory
+recalls goes into the CRM brain's prompt as an `<EMOTIONAL_MEMORY>` block next to the pyramid
+context, and Kaki's reply is attached to the memory. In the web app, `LLMBrain` recalls into the
+system prompt before each reply and learns the user's message afterwards, off the event loop. The
+web path has no appraisal by default, so it uses the simulated body's current affect (mostly near
+its resting state) and novelty as surprise. Set `KAKI_PLASTIC_APPRAISE=1` to score every web turn
+with the helper LLM. That costs one extra call per turn, made after the reply. The CRM brain in
+the web app manages its own memory, so this feature leaves it alone.
+
+**Settings** (`.env`, or `"memory"` in `kaki_settings.json`; saved values win):
+
+| Setting | Default | |
+|---|---|---|
+| `KAKI_PLASTIC_MEMORY` / `memory.emotion_gated` | on | `0` turns the feature off (no recall, no learning) |
+| `KAKI_PLASTIC_CONSOLIDATE_MINUTES` / `memory.consolidate_minutes` | 30 | sleep at most this often |
+| `KAKI_PLASTIC_IDLE_SECONDS` | 120 | quiet time required before sleeping |
+| `KAKI_PLASTIC_CAPACITY` | 2000 | maximum traces kept |
+| `KAKI_PLASTIC_PATH` | `data/plastic_memory.npz` | where it's saved (atomic writes) |
+| `KAKI_PLASTIC_APPRAISE` | off | appraise web turns with the helper LLM |
+
+The feature is on by default for four reasons: it keeps only what was said to Kaki, it stays on
+this machine (`data/` is git-ignored), it adds nothing heavier than numpy, and its size is bounded.
+To wipe it, delete `data/plastic_memory.npz`. If you change the embedding model, the stored text is
+embedded again on the next start.
+
+**Benchmark.** `python scripts/benchmark_plastic_memory.py` runs in about 20 s on a CPU. It feeds
+a synthetic stream of keyed facts into three stores of the same capacity: (a) this memory, (b) the
+same memory with a flat learning rate and no hardening, and (c) a FIFO recency store. Some facts
+are emotionally salient, some are later rewritten, and chit-chat distractors are mixed in. With
+default settings, (a) keeps about 80% of old salient facts, against roughly 20% for (b) and (c).
+The cost is lower recall of old neutral facts (about 14%, against 16-20%) and slower adaptation
+when a neutral fact is rewritten. Neutral updates are encoded weakly and get evicted along with
+the chit-chat, and about 10% of rewritten facts still return the stale value. The script prints
+the full table.
+
+**Limitations.** This simulates affect steering memory. It isn't real emotion, and it never
+retrains the LLM. All it does is choose which past moments are put in front of the model and how
+long they're kept. The hashing fallback embedding matches wording rather than meaning, so install
+`sentence-transformers` for real semantic recall. Contradictions are detected by overlap plus
+surprise, not by understanding, so two different facts that are worded alike can be mistaken for
+an update.
+
 ## Tests
 
 ```bash
