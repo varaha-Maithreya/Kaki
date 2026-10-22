@@ -43,7 +43,7 @@ Longer-term research ideas (new architectures, fly-inspired memory, local learni
 - [ ] Ablations: emotion gating off, hardening off, sleep/dream off, prediction-error salience off, urgency off.
 - [ ] Real resolver: replace the oracle with an actual helper LLM (`judge_memory_conflict`) and report cost (calls per 100 turns).
 - [ ] Fix the known weakness before the main runs: **repetition should raise importance, with a spacing effect** (spaced repeats stick better than massed ones). Not yet built.
-- [ ] Fix the compute drive: over budget should make Kaki *more concise*, not refuse help (see paper 3).
+- [x] Fix the compute drive: over budget should make Kaki *more concise*, not refuse help (see paper 3; fixed on `skills-and-identity`, before/after in `results/emergence_simulation.md`).
 - [ ] Small user study (10–20 people, ~2 weeks): Kaki vs Kaki-without-emotion-engine, rated on "remembers what matters", coherence, believability, helpfulness. Needs consent forms; check if an IRB/ethics review is needed for the venue.
 
 ## Where the code lives
