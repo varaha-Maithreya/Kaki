@@ -104,7 +104,7 @@ def main():
         return pipeline.router.route(text)
     
     # Initialize the LLM-based Appraiser
-    appraiser = AppraisalEngine(pipeline.llm)
+    appraiser = AppraisalEngine(pipeline.llm, priorities=lambda: engine.inner_life().self_model.priorities)
     
     # Initialize long-term relationship memory
     user_id = "default_user"
@@ -215,9 +215,10 @@ def main():
             # --- THE PREDICTIVE PROCESSING LOOP ---
             
             # 1. Appraise the incoming message (in parallel with routing: both are LLM round-trips)
-            appraisal_future = pool.submit(appraiser.evaluate_input, user_text)
+            appraisal_future = pool.submit(appraiser.appraise, user_text)
             route_future = pool.submit(route_turn, user_text)
-            emotion_weights, entities = appraisal_future.result()
+            appraisal = appraisal_future.result()
+            emotion_weights, entities = appraisal.emotions, appraisal.entities
             print(f"[Appraisal]: {emotion_weights} | Entities: {entities}")
             
             # 2. Trigger the agent's internal states
@@ -252,7 +253,9 @@ def main():
             # Emotion-gated plastic memory: recall what stuck, then learn this moment with the current
             # affect as the learning signal (surprise from appraisal, or novelty when appraisal failed).
             engine.mark_activity()
-            plastic_context, learned = plastic.turn(user_text, affect, emotion_weights, new_id) if plastic else ("", None)
+            plastic_context, learned = (plastic.turn(user_text, affect, emotion_weights, new_id,
+                                                    goal_relevance=appraisal.goal_relevance,
+                                                    event_time=appraisal.event_epoch) if plastic else ("", None))
             if learned is not None:
                 print(f"[Plastic memory]: {learned.action} (rate {learned.rate:.2f}, salience {learned.salience:.2f}, "
                       f"surprise {learned.surprise:.2f}" + (f", contradiction via {learned.resolved_by}" if learned.softened else "")

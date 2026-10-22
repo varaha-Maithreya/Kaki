@@ -23,6 +23,7 @@ import os
 import threading
 import time
 from collections import deque
+from datetime import datetime
 from typing import Callable, Optional
 
 from core.llm import PROVIDERS, ChatLLM, LLMError
@@ -334,6 +335,56 @@ class Engine:
     def _background_tick(self):
         self.maybe_consolidate()
         self.maybe_sleep_inner()
+        self.maybe_anticipate()
+
+    CALENDAR_SYNC_S = 1800.0
+
+    def maybe_anticipate(self, now: Optional[float] = None) -> Optional[dict]:
+        """Each tick: bring calendar events into memory through the same appraisal path (every 30
+        minutes), then let the upcoming, relevant traces raise the body's arousal and Kaki's felt concern."""
+        inner = self._inner
+        if inner is None or inner.anticipation is None:
+            return None
+        now = time.time() if now is None else now
+        if now - getattr(self, "_calendar_synced", 0.0) >= self.CALENDAR_SYNC_S:
+            self._calendar_synced = now
+            try:
+                self.sync_calendar(now)
+            except Exception as e:
+                print(f"[Engine] calendar sync failed: {e!r}")
+        return inner.anticipation.update(now)
+
+    def sync_calendar(self, now: Optional[float] = None) -> int:
+        """Calendar events (tools/calendar_caldav.py, when configured) are appraised and remembered like
+        anything the person says: same relevance rule, same urgency, same protection. -> events ingested."""
+        tool = self.tools.get("calendar_list_events") if self.tools else None
+        hook = self.memory_hook()
+        if tool is None or hook is None:
+            return 0
+        from emotion.appraisal_engine import AppraisalEngine
+        from emotion.anticipation import parse_event_time
+        now = time.time() if now is None else now
+        events = tool.handler({"days": 14})
+        if not isinstance(events, list):
+            return 0
+        appraiser = AppraisalEngine(None)
+        count = 0
+        for ev in events:
+            summary, start = str(ev.get("summary") or "").strip(), ev.get("start")
+            if not summary or not start:
+                continue
+            try:
+                ts = datetime.fromisoformat(str(start).replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                ts = parse_event_time(str(start), now)
+            if ts is None or ts < now:
+                continue
+            ap = appraiser.appraise(summary, now=now, event_time=ts)
+            text = f"Calendar: {summary} on {datetime.fromtimestamp(ts).strftime('%A %d %B at %H:%M')}"
+            hook.memory.write(text, source="calendar", key=f"calendar {summary} {datetime.fromtimestamp(ts).date()}",
+                              goal_relevance=ap.goal_relevance, event_time=ap.event_epoch, resolve=False, now=now)
+            count += 1
+        return count
 
     # ------------------------------------------------------------------ inner life (drives, purpose)
     def inner_life(self):
@@ -350,8 +401,10 @@ class Engine:
                 from emotion.drive_evolution import seed_from_traits
                 cfg = self.settings.inner_life_config()
                 self._affect()                               # creates the body the drives report to
+                from emotion.anticipation import Anticipation
+                anticipation = Anticipation(lambda: (self.memory_hook() or None), body=self._body)
                 inner = InnerLife(cfg["path"], body=self._body, budget=self.settings.budget_config,
-                                  memory=self.memory_hook, drives_enabled=cfg["drives"],
+                                  memory=self.memory_hook, drives_enabled=cfg["drives"], anticipation=anticipation,
                                   seed_params=seed_from_traits(FACTORY_KAKI["traits"]), population=cfg["population"])
                 add_usage_listener(self._on_llm_usage)
                 with self._lock:

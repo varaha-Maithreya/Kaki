@@ -45,12 +45,13 @@ class InnerLife:
     def __init__(self, path: Optional[str] = None, body=None, budget: Optional[Callable[[], Budget]] = None,
                  memory: Optional[Callable[[], object]] = None, rng: Optional[random.Random] = None,
                  clock: Callable[[], float] = time.time, seed_params: Optional[Dict[str, float]] = None,
-                 drives_enabled: bool = True, autosave: bool = True, population: int = 6):
+                 drives_enabled: bool = True, autosave: bool = True, population: int = 6, anticipation=None):
         constitution.verify()
         self.path = path or default_path()
         self.log_path = os.path.splitext(self.path)[0] + "_log.jsonl"
         self.clock, self.autosave, self.drives_enabled = clock, autosave, drives_enabled
         self.memory = memory
+        self.anticipation = anticipation           # emotion/anticipation.py: concern for upcoming events
         self._lock = threading.RLock()
         self.drives = HomeostaticDrives(body=body, budget=budget, meter=ResourceMeter(clock), clock=clock)
         self.self_model = SelfModel(clock=clock)
@@ -91,8 +92,14 @@ class InnerLife:
         """Everything the conversation model may know about Kaki's inner life, in words only."""
         parts = [constitution.prompt_block()]
         urges = self.urges()
-        if urges:
-            parts.append(urge_block(urges))
+        concerns = []
+        if self.anticipation is not None:
+            try:
+                concerns = self.anticipation.concern_lines(claim=True)
+            except Exception as e:
+                print(f"[InnerLife] anticipation failed: {e!r}")
+        if urges or concerns:
+            parts.append(urge_block(urges + concerns))
         parts.append(self.self_model.prompt_block())
         if is_why_question(user_text):
             parts.append(introspection_block(user_text, self._related_memories(user_text), urges,
@@ -133,6 +140,11 @@ class InnerLife:
         """
         with self._lock:
             reward = 0.0
+            if self.anticipation is not None:
+                try:
+                    self.anticipation.note_user_turn(user_text)    # "yes I know" settles a concern
+                except Exception as e:
+                    print(f"[InnerLife] anticipation failed: {e!r}")
             if self.drives_enabled:
                 self.drives.tick()
                 kinds = detect_feedback(user_text)
