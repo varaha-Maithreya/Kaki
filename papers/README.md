@@ -29,10 +29,9 @@ Longer-term research ideas (new architectures, fly-inspired memory, local learni
 
 ## Before submitting anything
 
-
 - [ ] Datasets: MELD and IEMOCAP are research-only licences. Fine for papers; don't ship models trained on them commercially.
 - [ ] Dependencies: CSM-1B and the CRM (`trycompai/crm`, MIT; integration code in `enterprise/`) are fine to cite/use; keep their notices. (TencentDB-Agent-Memory was removed: it was never wired up.)
-- [ ] Secrets: scan the full git history for keys before the repo goes public.
+- [x] Secrets: scan the full git history for keys before the repo goes public.
 - [ ] AI assistance: most venues require disclosing AI use in writing; code written with AI assistance should be understood and owned by the author. Read every module you describe.
 - [ ] arXiv preprint first, then the venue.
 

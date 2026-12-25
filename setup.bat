@@ -16,14 +16,15 @@ python -m pip install --upgrade pip
 REM Install requirements
 echo [3/4] Installing requirements...
 pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu124
-pip install transformers>=4.52.1 accelerate bitsandbytes datasets scipy soundfile openai tqdm pyyaml
+pip install "transformers>=4.52.1" accelerate datasets scipy soundfile openai tqdm pyyaml
 
-REM Login to HuggingFace (for Llama)
+REM Login to HuggingFace (for gated CSM-1B / Llama-3.2-1B weights)
 echo [4/4] Setup complete!
 echo.
 echo Next steps:
 echo 1. Login to HuggingFace: huggingface-cli login
-echo    - Get access to meta-llama/Llama-3.2-1B
+echo    - Accept terms and get access to sesame/csm-1b
+echo    - If using Llama-3.2-1B weights, also get access to meta-llama/Llama-3.2-1B
 echo.
 echo 2. Run test: python test_pipeline.py
 echo.

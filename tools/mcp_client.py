@@ -5,7 +5,7 @@ connects to each configured server, discovers its tools, and exposes them throug
 
 Configure servers in kaki_settings.json under tools.mcp_servers, or as JSON in KAKI_MCP_SERVERS:
     [{"name": "files", "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/home/me/Documents"]},
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/Documents"]},
      {"name": "search", "url": "https://example.com/mcp", "headers": {"Authorization": "Bearer ..."}}]
 Optional per server: "env" (extra environment for a stdio command), "cwd", "enabled" (default true),
 "read_only_tools" (tool names that may run without approval), "trust_read_only_hints" (let the

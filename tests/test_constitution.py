@@ -74,7 +74,7 @@ PROTECTED_ARGS = [
     {"url": "http://127.0.0.1:8000/api/settings"},
     {"url": "http://localhost:8000/api/engine"},
     {"path": "core/constitution.py"},
-    {"path": "../kaki/tools/registry.py"},
+    {"path": f"../{os.path.basename(ROOT)}/tools/registry.py"},
     {"path": "~/../" + ROOT.lstrip("/") + "/server.py"},
 ]
 

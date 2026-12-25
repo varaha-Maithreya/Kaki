@@ -1,6 +1,7 @@
 """core/subagents.DynamicSkillAgent: provider-agnostic (no google.genai), runtime paths, screen + approval."""
 import ast
 import os
+import re
 import subprocess
 import sys
 
@@ -44,7 +45,7 @@ def test_source_does_not_import_google_genai():
     imported += [a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names]
     assert not any(m and m.startswith("google") for m in imported)
     source = open(os.path.join(ROOT, "core", "subagents.py"), encoding="utf-8").read()
-    assert "gemini-3.5-flash" not in source and "workspace" not in source.lower() and "d:/" not in source.lower()
+    assert "gemini-3.5-flash" not in source and not re.search(r"(?<![A-Za-z0-9_])[a-zA-Z]:(?:\\|/(?!/))", source)
 
 
 def test_importing_subagents_never_loads_genai():
@@ -57,7 +58,7 @@ def test_importing_subagents_never_loads_genai():
 def test_system_prompt_uses_the_real_project_root(agent):
     prompt = agent().system_prompt()
     assert ROOT.replace("\\", "/") + "/" in prompt
-    assert "workspace" not in prompt.lower() and "Windows machine" not in prompt or sys.platform == "win32"
+    assert (not re.search(r"(?i)d:[/\\]", prompt) and "Windows machine" not in prompt) or sys.platform == "win32"
 
 
 def test_uses_the_given_llm_and_runs_only_approved_screened_code(agent):

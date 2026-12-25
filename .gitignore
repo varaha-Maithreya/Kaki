@@ -1,27 +1,76 @@
-venv/
+# Python caches, tests & build artifacts
 __pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# Virtual environments & JS
+venv/
+.venv/
+env/
+ENV/
 node_modules/
 
-# Secrets: never commit these
+# Secrets & local config: never commit these
 .env
 .env.*
 !.env.example
 config.json
 kaki_settings.json
+kaki_settings.json.*
+!kaki_settings.example.json
 .worker_token
+*.pem
+*.key
+license.jwt
 
-# Local state, models, and generated artifacts
-checkpoints/
-calibration_data/
+# Local state, databases, audio, logs & generated artifacts
 data/
 datasets/
+calibration_data/
 output_chunks/
 recycle_bin/
 skills/task_*.py
+*.db
+*.sqlite
+*.sqlite3
+*.npz
 *.wav
+*.mp3
+*.flac
+*.ogg
+*.pcm
 *.log
 4.52.1
+
+# Model checkpoints
+checkpoints/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.bin
+*.onnx
+*.gguf
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
 
 # enterprise/crm/agent is its own git repository (the vendored trycompai/crm + agent), not part of this
 # repo's history. Wire it in as a submodule (see .gitmodules) if you want it tracked here.
 /enterprise/crm/agent/
+

@@ -7,7 +7,6 @@ transformers>=4.52.1
 
 # Models
 accelerate
-bitsandbytes
 
 # Data processing
 datasets
@@ -17,14 +16,8 @@ openai
 tqdm
 pyyaml
 
-# Whisper for transcription
-
 # Optional: for better audio processing
 librosa
-noisereduce
-# Optional: only the legacy GeminiReasoningLLM in audio/model.py uses it; Kaki's own LLM layer
-# (core/llm.py) talks to Gemini and every other provider over plain HTTP.
-google-genai
 
 # Server / voice agent
 fastapi

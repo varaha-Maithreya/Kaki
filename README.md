@@ -13,8 +13,21 @@ python -m core.voice_agent    # or: the console voice agent (microphone + speake
 CRM / customer-service integration is an optional enterprise feature and lives in [`enterprise/`](enterprise/README.md);
 Kaki runs fully without it.
 
-Configuration lives in Settings in the browser (saved to `kaki_settings.json`), or in `.env` for
-headless setups. `.env.example` lists every option.
+Configuration lives in Settings in the browser (saved to `kaki_settings.json`; see
+`kaki_settings.example.json` for the schema), or in `.env` for headless setups. `.env.example` lists
+every environment option.
+
+### Voice model access (Hugging Face)
+
+Local and remote GPU voice synthesis use Sesame's **gated** [`sesame/csm-1b`](https://huggingface.co/sesame/csm-1b)
+model (and [`meta-llama/Llama-3.2-1B`](https://huggingface.co/meta-llama/Llama-3.2-1B) if you use Llama-3.2-1B
+weights). Users need their own Hugging Face account:
+
+1. Accept the model terms on Hugging Face (`sesame/csm-1b`, and `meta-llama/Llama-3.2-1B` if needed).
+2. Create a **Read** access token and provide it as `HF_TOKEN` in `.env` / Settings > Voice, or run
+   `huggingface-cli login`.
+
+Browser-voice mode works without Hugging Face access.
 
 ## Tools: how Kaki acts
 
@@ -109,7 +122,7 @@ Kaki is an MCP client (`pip install mcp`). Register servers in `kaki_settings.js
   "tools": {
     "mcp_servers": [
       {"name": "files", "command": "npx",
-       "args": ["-y", "@modelcontextprotocol/server-filesystem", "/home/me/Documents"],
+       "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/Documents"],
        "read_only_tools": ["read_file", "list_directory"]},
       {"name": "search", "url": "https://example.com/mcp",
        "headers": {"Authorization": "Bearer ..."}}

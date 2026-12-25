@@ -29,7 +29,3 @@ Reflexes (rules/sensors, free) → senses (small always-on models) → local sma
 - Global workspace: explicit limited-capacity competition and broadcast between modules.
 - Metacognition: expose memory viscosity as confidence ("I'm sure" vs "I think so").
 - Evolutionary self-tuning of memory parameters per user; cell growth and pruning.
-
-
-
-

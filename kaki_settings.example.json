@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "onboarded": false,
+  "brain": {
+    "provider": "",
+    "helper": "",
+    "temperature": 0.8
+  },
+  "providers": {
+    "ollama": { "model": "", "base_url": "", "api_key": "" },
+    "lmstudio": { "model": "", "base_url": "", "api_key": "" },
+    "gemini": { "model": "", "base_url": "", "api_key": "" },
+    "openai": { "model": "", "base_url": "", "api_key": "" },
+    "anthropic": { "model": "", "base_url": "", "api_key": "" },
+    "groq": { "model": "", "base_url": "", "api_key": "" },
+    "openrouter": { "model": "", "base_url": "", "api_key": "" },
+    "custom": { "model": "", "base_url": "", "api_key": "" }
+  },
+  "voice": {
+    "mode": "local",
+    "device": "cuda",
+    "worker_url": "",
+    "worker_token": "",
+    "hf_token": ""
+  },
+  "tools": {
+    "auto_approve": [],
+    "homeassistant": { "url": "", "token": "" },
+    "mqtt": { "host": "", "port": 0, "username": "", "password": "", "tls": false },
+    "ros2": { "enabled": false },
+    "calendar": { "url": "", "username": "", "password": "", "calendar": "" },
+    "mcp_servers": []
+  },
+  "memory": {
+    "emotion_gated": null,
+    "consolidate_minutes": null
+  },
+  "people": {
+    "mood": null,
+    "require_person": null,
+    "retention_days": null
+  },
+  "budget": {
+    "tokens_per_day": null,
+    "usd_per_day": null,
+    "tts_seconds_per_day": null
+  }
+}
