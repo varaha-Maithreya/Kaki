@@ -7,15 +7,18 @@ Where Kaki's voice is synthesized. Every backend has the same contract:
     info() / close()
 
 LocalTTS runs CSM-1B on this machine's GPU. RemoteTTS streams it from a GPU worker (gpu_worker.py)
-running anywhere: a cloud GPU, a gaming PC in the next room, a server in a closet. Nothing here
-imports torch at module load, so a laptop that uses a remote worker never needs it installed.
+running anywhere: a cloud GPU, a gaming PC in the next room, a server in a closet. GoogleTTS uses
+Google text-to-speech (free gTTS, Google Cloud TTS REST, or Gemini streaming TTS) with no GPU or
+PyTorch needed. Nothing here imports torch, gtts, av, or google.* at module load.
 """
 
 import base64
 import gc
 import hashlib
+import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -396,6 +399,327 @@ class RemoteTTS:
 
     def info(self) -> dict:
         return dict(self.last_info)
+
+    def close(self):
+        self.http.close()
+
+
+GOOGLE_TTS_ENGINES = ("auto", "gtts", "cloud", "gemini")
+DEFAULT_GOOGLE_CLOUD_VOICE = "en-US-Neural2-F"
+DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-lite-tts"
+DEFAULT_GEMINI_TTS_VOICE = "Kore"
+GOOGLE_CLOUD_TTS_URL = "https://texttospeech.googleapis.com/v1/text:synthesize"
+GEMINI_INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
+_PCM_CHUNK_BYTES = (SAMPLE_RATE * 2 * 3) // 10  # 14400 bytes (~0.3 s of 24 kHz int16 mono PCM)
+_LANG_CODES = {
+    "en": "en-US", "hi": "hi-IN", "te": "te-IN", "es": "es-ES",
+    "fr": "fr-FR", "de": "de-DE", "ja": "ja-JP", "ko": "ko-KR", "pt": "pt-BR",
+}
+_VOICE_LANG_RE = re.compile(r"^([A-Za-z]{2,3}-[A-Za-z]{2})-")
+
+
+def _emit_pcm_chunks(pcm: bytes, emit, cancel=None):
+    """Emit raw 24 kHz int16 mono PCM bytes in ~0.3 s chunks, honoring cancellation."""
+    if not pcm:
+        return
+    if len(pcm) % 2 == 1:
+        pcm = pcm[:-1]
+    for i in range(0, len(pcm), _PCM_CHUNK_BYTES):
+        if cancel is not None and cancel.is_set():
+            return
+        emit(pcm[i : i + _PCM_CHUNK_BYTES])
+
+
+def _decode_audio_to_pcm24k(audio_bytes: bytes) -> bytes:
+    """Decode encoded audio bytes (e.g. MP3 or WAV) into raw 24 kHz int16 mono PCM using PyAV."""
+    import io
+
+    try:
+        import av
+    except ImportError:
+        raise TTSError("PyAV isn't installed for decoding Google TTS audio.", "Run: pip install av") from None
+    try:
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=SAMPLE_RATE)
+        chunks = []
+        with av.open(io.BytesIO(audio_bytes)) as container:
+            if not container.streams.audio:
+                raise TTSError("Google TTS returned audio with no decodable audio stream.")
+            stream = container.streams.audio[0]
+            for frame in container.decode(stream):
+                for rframe in resampler.resample(frame):
+                    chunks.append(rframe.to_ndarray().astype("<i2", copy=False).tobytes())
+            for rframe in resampler.resample(None):
+                chunks.append(rframe.to_ndarray().astype("<i2", copy=False).tobytes())
+        return b"".join(chunks)
+    except TTSError:
+        raise
+    except Exception as e:
+        raise TTSError(f"Couldn't decode Google TTS audio: {str(e)[:200]}") from e
+
+
+def _wav_bytes_to_pcm24k(wav_bytes: bytes) -> bytes:
+    """Strip WAV header directly when already 24 kHz mono 16-bit PCM, else decode via PyAV."""
+    import io
+    import wave
+
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            if wf.getnchannels() == 1 and wf.getsampwidth() == 2 and wf.getframerate() == SAMPLE_RATE:
+                return wf.readframes(wf.getnframes())
+    except (wave.Error, EOFError, OSError):
+        pass
+    return _decode_audio_to_pcm24k(wav_bytes)
+
+
+def _cloud_language_code(voice: str, lang: str) -> str:
+    m = _VOICE_LANG_RE.match((voice or "").strip())
+    if m:
+        return m.group(1)
+    lang = (lang or "").strip()
+    if "-" in lang or "_" in lang:
+        return lang.replace("_", "-")
+    return _LANG_CODES.get(lang.lower(), "en-US")
+
+
+def _google_http_error(label: str, status: int, detail: str = "") -> TTSError:
+    snippet = f": {detail[:200]}" if detail else ""
+    if status in (401, 403):
+        return TTSError(
+            f"{label} rejected the API key ({status}){snippet}.",
+            "Check your API key and confirm the Text-to-Speech / Gemini API is enabled for that project.",
+        )
+    if status == 429:
+        return TTSError(
+            f"{label} quota or rate limit exceeded ({status}){snippet}.",
+            "Wait a moment, check your quota, or switch Engine to gTTS (free, no key).",
+        )
+    if status == 400:
+        return TTSError(
+            f"{label} rejected the request ({status}){snippet}.",
+            "Check the voice name, language code, and model settings.",
+        )
+    if status >= 500:
+        return TTSError(f"{label} had a server error ({status}){snippet}.", "Try again in a moment.")
+    return TTSError(f"{label} returned an error ({status}){snippet}.")
+
+
+def _sse_json_events(resp, cancel=None):
+    """Yield parsed JSON objects from SSE `data:` lines immediately as they arrive."""
+    raw = resp.raw
+    raw.decode_content = True
+    while True:
+        if cancel is not None and cancel.is_set():
+            return
+        line = raw.readline()
+        if not line:
+            return
+        text = line.decode("utf-8", errors="replace").strip()
+        if not text.startswith("data:"):
+            continue
+        payload = text[5:].strip()
+        if not payload or payload == "[DONE]":
+            continue
+        try:
+            yield json.loads(payload)
+        except ValueError:
+            continue
+
+
+class GoogleTTS:
+    """
+    Google TTS backend with no GPU or PyTorch required.
+
+    Engines:
+      gtts    free Google Translate TTS via gTTS + PyAV decode to 24 kHz mono PCM (0 API tokens)
+      cloud   Google Cloud Text-to-Speech REST API (LINEAR16 24 kHz PCM, X-Goog-Api-Key)
+      gemini  Gemini Developer API streaming TTS (raw audio/l16 24 kHz PCM via v1beta/interactions)
+      auto    picks 'cloud' when api_key is set, otherwise 'gtts'
+    """
+
+    kind = "google"
+
+    def __init__(
+        self,
+        engine: str = "auto",
+        voice: str = "",
+        lang: str = "en",
+        tld: str = "com",
+        api_key: str = "",
+        gemini_api_key: str = "",
+        model: str = DEFAULT_GEMINI_TTS_MODEL,
+        speaking_rate: float = 1.0,
+    ):
+        requested = (engine or "auto").strip().lower()
+        if requested not in GOOGLE_TTS_ENGINES:
+            raise TTSError(
+                f"Unknown Google TTS engine '{requested}'.",
+                f"Choose one of: {', '.join(GOOGLE_TTS_ENGINES)}.",
+            )
+        self.requested_engine = requested
+        self.api_key = (api_key or "").strip()
+        self.gemini_api_key = (gemini_api_key or "").strip()
+        self.engine = ("cloud" if self.api_key else "gtts") if requested == "auto" else requested
+        self.voice = (voice or "").strip()
+        self.lang = (lang or "en").strip()
+        self.tld = (tld or "com").strip()
+        self.model = (model or DEFAULT_GEMINI_TTS_MODEL).strip()
+        self.speaking_rate = min(4.0, max(0.25, float(speaking_rate or 1.0)))
+
+        if self.engine == "gtts":
+            missing = [pkg for mod, pkg in (("gtts", "gTTS"), ("av", "av")) if importlib.util.find_spec(mod) is None]
+            if missing:
+                raise TTSError(
+                    f"Google TTS (gTTS) needs missing package(s): {', '.join(missing)}.",
+                    f"Install them with: pip install {' '.join(missing)}",
+                )
+        elif self.engine == "cloud" and not self.api_key:
+            raise TTSError(
+                "Google Cloud TTS needs an API key.",
+                "Set GOOGLE_TTS_API_KEY in .env or Settings > Voice, or switch Engine to gTTS (free, no key).",
+            )
+        elif self.engine == "gemini" and not (self.api_key or self.gemini_api_key):
+            raise TTSError(
+                "Gemini TTS needs a Gemini API key.",
+                "Add your Gemini API key in Settings > Brain (or Settings > Voice), or switch Engine to gTTS (free, no key).",
+            )
+
+        self.http = requests.Session()
+        self.ref_voice = None
+
+    def set_voice(self, path: Optional[str], text: Optional[str] = None):
+        self.ref_voice = (path, text) if path else None
+
+    def synthesize_stream(self, text, emit, cancel=None):
+        clean = (text or "").strip()
+        if not clean or (cancel is not None and cancel.is_set()):
+            return
+        t0 = time.time()
+        state = {"first": None, "samples": 0}
+
+        def on_audio(pcm):
+            if state["first"] is None:
+                state["first"] = time.time() - t0
+            state["samples"] += len(pcm) // 2
+            emit(pcm)
+
+        if self.engine == "gtts":
+            self._synth_gtts(clean, on_audio, cancel)
+        elif self.engine == "cloud":
+            self._synth_cloud(clean, on_audio, cancel)
+        else:
+            self._synth_gemini(clean, on_audio, cancel)
+
+        dur = state["samples"] / SAMPLE_RATE
+        total = time.time() - t0
+        if dur:
+            print(f"[Google TTS/{self.engine}] '{clean[:40]}' first audio {state['first']:.2f}s, {dur:.1f}s audio in {total:.2f}s (RTF {total / dur:.2f})")
+
+    def _synth_gtts(self, text, emit, cancel):
+        import io
+
+        try:
+            from gtts import gTTS
+
+            buf = io.BytesIO()
+            gTTS(text=text, lang=self.lang or "en", tld=self.tld or "com").write_to_fp(buf)
+            if cancel is not None and cancel.is_set():
+                return
+            pcm = _decode_audio_to_pcm24k(buf.getvalue())
+            _emit_pcm_chunks(pcm, emit, cancel)
+        except TTSError:
+            raise
+        except Exception as e:
+            raise TTSError(
+                f"Google TTS (gTTS) failed: {str(e)[:200]}",
+                "Check your internet connection or switch to Cloud/Browser voice.",
+            ) from e
+
+    def _synth_cloud(self, text, emit, cancel):
+        voice_name = self.voice or DEFAULT_GOOGLE_CLOUD_VOICE
+        lang_code = _cloud_language_code(voice_name, self.lang)
+        body = {
+            "input": {"text": text},
+            "voice": {"languageCode": lang_code, "name": voice_name},
+            "audioConfig": {
+                "audioEncoding": "LINEAR16",
+                "sampleRateHertz": SAMPLE_RATE,
+                "speakingRate": self.speaking_rate,
+            },
+        }
+        headers = {"X-Goog-Api-Key": self.api_key, "Content-Type": "application/json"}
+        try:
+            resp = self.http.post(GOOGLE_CLOUD_TTS_URL, json=body, headers=headers, timeout=(6, 30))
+        except (requests.ConnectionError, requests.Timeout):
+            raise TTSError("Couldn't reach Google Cloud Text-to-Speech.", "Check your internet connection and retry.") from None
+        if resp.status_code >= 400:
+            detail = ""
+            try:
+                err = resp.json().get("error") or {}
+                detail = err.get("message", "") if isinstance(err, dict) else str(err)
+            except ValueError:
+                detail = resp.text or ""
+            raise _google_http_error("Google Cloud TTS", resp.status_code, detail)
+        if cancel is not None and cancel.is_set():
+            return
+        try:
+            audio_b64 = resp.json().get("audioContent") or ""
+        except ValueError:
+            raise TTSError("Google Cloud TTS returned an unreadable response.") from None
+        if not audio_b64:
+            raise TTSError("Google Cloud TTS returned empty audio.")
+        pcm = _wav_bytes_to_pcm24k(base64.b64decode(audio_b64))
+        _emit_pcm_chunks(pcm, emit, cancel)
+
+    def _synth_gemini(self, text, emit, cancel):
+        key = self.api_key or self.gemini_api_key
+        voice_name = self.voice or DEFAULT_GEMINI_TTS_VOICE
+        body = {
+            "model": self.model,
+            "input": [{"type": "user_input", "content": [{"type": "text", "text": text}]}],
+            "response_format": {"type": "audio", "mime_type": "audio/l16", "sample_rate": SAMPLE_RATE},
+            "generation_config": {"speech_config": [{"voice": voice_name}]},
+            "stream": True,
+        }
+        headers = {
+            "x-goog-api-key": key,
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+            "Accept-Encoding": "identity",
+        }
+        try:
+            resp = self.http.post(GEMINI_INTERACTIONS_URL, json=body, headers=headers, stream=True, timeout=(6, 60))
+        except (requests.ConnectionError, requests.Timeout):
+            raise TTSError("Couldn't reach Gemini TTS.", "Check your internet connection and retry.") from None
+        try:
+            if resp.status_code >= 400:
+                detail = ""
+                try:
+                    err = resp.json().get("error") or {}
+                    detail = err.get("message", "") if isinstance(err, dict) else str(err)
+                except ValueError:
+                    detail = resp.text or ""
+                raise _google_http_error("Gemini TTS", resp.status_code, detail)
+            for ev in _sse_json_events(resp, cancel):
+                if ev.get("event_type") == "step.delta":
+                    delta = ev.get("delta") or {}
+                    if delta.get("type") == "audio" and delta.get("data"):
+                        _emit_pcm_chunks(base64.b64decode(delta["data"]), emit, cancel)
+        finally:
+            resp.close()
+
+    def preview(self, text, ref_path=None, ref_text=None, emit=None, cancel=None):
+        self.synthesize_stream(text, emit, cancel)
+
+    def info(self) -> dict:
+        voice = self.voice or (
+            DEFAULT_GOOGLE_CLOUD_VOICE if self.engine == "cloud"
+            else DEFAULT_GEMINI_TTS_VOICE if self.engine == "gemini"
+            else f"gTTS ({self.lang})"
+        )
+        out = {"engine": self.engine, "voice": voice, "lang": self.lang}
+        if self.engine == "gemini":
+            out["model"] = self.model
+        return out
 
     def close(self):
         self.http.close()

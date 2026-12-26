@@ -108,9 +108,9 @@ class LLMBrain:
             system = self.system_prompt
         hook = self._memory_hook()
         recall = hook.context(user_text) if hook is not None else ""
+        system = f"{system}\n\n{self._inner_block(user_text)}"
         if recall:
             system = f"{system}\n\n{recall}"
-        system = f"{system}\n\n{self._inner_block(user_text)}"
         messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": user_text}]
         from core.agent import stream_with_tools
         registry, gate = self.toolbox() if self.toolbox else (None, None)
@@ -131,11 +131,6 @@ class LLMBrain:
         with self._lock:
             history = list(self._sessions.get(key, ()))
             system = self.system_prompt
-        system = f"{system}\n\n{caller_prompt_block(person)}"
-        hook = scope.memory
-        recall = hook.context(user_text) if hook is not None else ""
-        if recall:
-            system = f"{system}\n\n{recall}"
         inner = self._inner()
         try:
             scope.anticipation.update()           # their upcoming events only; no body, so no arousal change
@@ -146,7 +141,11 @@ class LLMBrain:
         if inner_block is None:
             from core.constitution import prompt_block
             inner_block = prompt_block()
-        system = f"{system}\n\n{inner_block}\n\n{scope.ledger.generate_relationship_context()}"
+        hook = scope.memory
+        recall = hook.context(user_text) if hook is not None else ""
+        system = f"{system}\n\n{inner_block}\n\n{caller_prompt_block(person)}\n\n{scope.ledger.generate_relationship_context()}"
+        if recall:
+            system = f"{system}\n\n{recall}"
         messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": user_text}]
         from core.agent import stream_with_tools
         source, _ = self.toolbox() if self.toolbox else (None, None)

@@ -104,7 +104,7 @@ class Engine:
             self._started = True
         self.start_tools()
         self._rebuild_brain()
-        if self.settings.data["onboarded"] or self.settings.voice["mode"] == "browser":
+        if self.settings.data["onboarded"] or self.settings.voice["mode"] in ("browser", "google"):
             self._restart_voice()
         else:
             # First run: don't start a multi-GB download before the person has chosen where the voice runs.
@@ -160,7 +160,14 @@ class Engine:
             print(f"[Engine] emotion-gated memory: {'on' if self.settings.memory_config()['emotion_gated'] else 'off'}")
         if changed & set(BRAIN_KEYS):
             self._rebuild_brain()
-        if changed & set(VOICE_KEYS) or ("onboarded" in changed and self.tts is None):
+        v = self.settings.voice
+        refresh_gemini_tts = (
+            bool(changed & set(BRAIN_KEYS))
+            and v["mode"] == "google"
+            and v["google_engine"] == "gemini"
+            and not v["google_api_key"]
+        )
+        if changed & set(VOICE_KEYS) or refresh_gemini_tts or ("onboarded" in changed and self.tts is None):
             self._restart_voice()
         return result
 
@@ -617,6 +624,17 @@ class Engine:
             return False
         if tts.kind == "local":
             return tts.device == v["device"]
+        if tts.kind == "google":
+            return (
+                tts.requested_engine == v["google_engine"]
+                and tts.voice == v["google_voice"]
+                and tts.lang == v["google_lang"]
+                and tts.tld == v["google_tld"]
+                and tts.model == v["google_model"]
+                and tts.speaking_rate == v["google_speaking_rate"]
+                and tts.api_key == v["google_api_key"]
+                and tts.gemini_api_key == self.settings.api_key("gemini")
+            )
         return tts.url == normalize_worker_url(v["worker_url"]) and tts.token == v["worker_token"]
 
     def _retire(self, old, wait=False):
@@ -648,7 +666,7 @@ class Engine:
         threading.Thread(target=self._load_voice, args=(gen, v), daemon=True, name="load-voice").start()
 
     def _load_voice(self, gen, v):
-        from audio.tts_backends import LocalTTS, RemoteTTS, TTSError, default_voice
+        from audio.tts_backends import GoogleTTS, LocalTTS, RemoteTTS, TTSError, default_voice
 
         def progress(msg):
             self._set_voice_state(gen, "loading", msg)
@@ -664,6 +682,23 @@ class Engine:
                 if v["hf_token"]:
                     os.environ["HF_TOKEN"] = v["hf_token"]
                 tts = LocalTTS(device=v["device"], voice=self._voice, progress=progress)
+            elif v["mode"] == "google":
+                if isinstance(self.tts, LocalTTS):
+                    with self._lock:
+                        old, self.tts = self.tts, None
+                        self.pipeline.tts = None
+                    self._retire(old, wait=True)
+                progress("Starting Google TTS...")
+                tts = GoogleTTS(
+                    engine=v["google_engine"],
+                    voice=v["google_voice"],
+                    lang=v["google_lang"],
+                    tld=v["google_tld"],
+                    api_key=v["google_api_key"],
+                    gemini_api_key=self.settings.api_key("gemini"),
+                    model=v["google_model"],
+                    speaking_rate=v["google_speaking_rate"],
+                )
             else:
                 tts = RemoteTTS(v["worker_url"], v["worker_token"])
                 progress("Connecting to your GPU worker...")
@@ -686,7 +721,7 @@ class Engine:
                     progress("Sending her voice to the GPU worker...")
                     tts.set_voice(*voice)
         except TTSError as e:
-            if tts is not None and v["mode"] == "remote":
+            if tts is not None and v["mode"] in ("remote", "google"):
                 tts.close()
             self._set_voice_state(gen, "error", str(e), e.hint)
             return

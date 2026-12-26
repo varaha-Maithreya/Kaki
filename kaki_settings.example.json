@@ -4,6 +4,7 @@
   "brain": {
     "provider": "",
     "helper": "",
+    "cheap_model": "",
     "temperature": 0.8
   },
   "providers": {
@@ -21,7 +22,14 @@
     "device": "cuda",
     "worker_url": "",
     "worker_token": "",
-    "hf_token": ""
+    "hf_token": "",
+    "google_engine": "auto",
+    "google_voice": "",
+    "google_lang": "en",
+    "google_tld": "com",
+    "google_model": "gemini-3.8-flash-lite-tts",
+    "google_speaking_rate": 1.0,
+    "google_api_key": ""
   },
   "tools": {
     "auto_approve": [],

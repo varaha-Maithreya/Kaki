@@ -128,11 +128,15 @@ class InnerLife:
         `scope`: a PersonScope when talking to someone other than the owner. Kaki's own urges and the
         constitution are the same for everyone; the concern for upcoming events, the purpose as refined
         for them and the memories behind an introspection answer are theirs alone."""
-        parts = [constitution.prompt_block()]
+        self_model = scope.self_model if scope is not None else self.self_model
+        parts = [
+            constitution.prompt_block(),
+            self_model.prompt_block(),
+            identity.core_block(multi_person=scope is not None),
+        ]
         urges = self.urges()
         concerns = []
         anticipation = scope.anticipation if scope is not None else self.anticipation
-        self_model = scope.self_model if scope is not None else self.self_model
         if anticipation is not None:
             try:
                 concerns = anticipation.concern_lines(claim=True)
@@ -140,10 +144,14 @@ class InnerLife:
                 print(f"[InnerLife] anticipation failed: {e!r}")
         if urges or concerns:
             parts.append(urge_block(urges + concerns))
-        parts.append(self_model.prompt_block())
         # Who she is: one Kaki. The origin story and the perspectives appear only when asked (the owner also when the
         # moment clearly suits); a caller never has them volunteered.
-        parts.append(identity.prompt_block(user_text, multi_person=scope is not None, state=self.reflection))
+        multi_person = scope is not None
+        if identity.is_origin_question(user_text):
+            parts.append(identity.origin_block())
+        if identity.is_reflective_question(user_text) or identity.is_origin_question(user_text) or (
+                not multi_person and identity.is_reflective_moment(user_text)):
+            parts.append(identity.lens_block(self.reflection, multi_person=multi_person))
         if is_why_question(user_text):
             parts.append(introspection_block(user_text, self._related_memories(user_text, scope), urges,
                                              self_model.statement()))

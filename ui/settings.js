@@ -231,9 +231,10 @@
         if (!st) return ['loading', 'Connecting…'];
         const v = st.voice;
         if (v.state === 'browser') return ['ready', 'Browser voice'];
-        if (v.state === 'loading') return ['loading', v.mode === 'remote' ? 'Cloud voice starting…' : 'Voice loading…'];
+        if (v.state === 'loading') return ['loading', v.mode === 'remote' ? 'Cloud voice starting…' : v.mode === 'google' ? 'Google TTS starting…' : 'Voice loading…'];
         if (v.state === 'error') return ['error', 'Voice: needs attention'];
         if (v.state === 'waiting' || v.state === 'off') return ['warn', 'Choose a voice'];
+        if (v.mode === 'google') return ['ready', `Google TTS${v.engine ? ' · ' + v.engine : ''}`];
         const gpu = v.gpu ? shortModel(String(v.gpu).replace(/NVIDIA |GeForce /g, '')) : '';
         return ['ready', v.mode === 'remote' ? `Cloud GPU${gpu ? ' · ' + gpu : ''}` : `This PC${gpu ? ' · ' + gpu : ''}`];
     }
@@ -585,6 +586,7 @@
 
     // ------------------------------------------------------------------ voice panel
     const MODES = [
+        { id: 'google', emoji: '🗣️', name: 'Google TTS', blurb: 'Natural speech with no GPU. Free with gTTS, or upgrade to Google Cloud / Gemini TTS.', tags: ['No GPU', 'Free option'] },
         { id: 'local', emoji: '💻', name: 'This computer', blurb: 'Best quality and lowest delay. Needs an NVIDIA or Apple Silicon GPU.', tags: ['Best quality', 'GPU'] },
         { id: 'remote', emoji: '☁️', name: 'Cloud GPU', blurb: 'Rent a GPU by the hour, or use a gaming PC. Works from any laptop.', tags: ['Any laptop', 'Pay per hour'] },
         { id: 'browser', emoji: '🌐', name: 'Browser voice', blurb: 'Your browser’s built-in voice. Robotic, but instant and free.', tags: ['No GPU', 'Instant'] },
@@ -595,9 +597,14 @@
         const draft = {
             mode: preselect || saved.mode, device: saved.device || 'cuda', worker_url: saved.worker_url || '',
             worker_token: null, hf_token: null,
+            google_engine: saved.google_engine || 'auto',
+            google_voice: saved.google_voice || '',
+            google_lang: saved.google_lang || 'en',
+            google_model: saved.google_model || 'gemini-3.8-flash-lite-tts',
+            google_api_key: null,
         };
         const gpu = S.gpus[0];
-        const recommended = gpu && gpu.vram_gb >= 6 ? 'local' : 'browser';
+        const recommended = gpu && gpu.vram_gb >= 6 ? 'local' : 'google';
         const cards = el('div', { class: 'jz-modes' });
         const detail = el('div', { class: 'jz-card jz-detail' });
         const result = resultBox();
@@ -621,17 +628,53 @@
         function gpuBanner() {
             if (!gpu) {
                 return callout('info', 'No supported GPU found on this computer.',
-                    el('p', { text: 'Use a Cloud GPU for her full voice, or the browser voice to start talking right now.' }));
+                    el('p', { text: 'Use Google TTS (no GPU needed) or the browser voice to start talking right now, or connect a Cloud GPU.' }));
             }
             const mem = typeof gpu.vram_gb === 'number' ? ` (${gpu.vram_gb} GB${gpu.unified_memory ? ' unified memory' : ''})` : '';
             const small = typeof gpu.vram_gb === 'number' && gpu.vram_gb < 6;
             return callout(small ? 'warn' : 'ok', `Found ${gpu.name}${mem} on this computer.`,
-                small && el('p', { text: 'That may be too little memory for the voice model. A Cloud GPU is the safe choice.' }));
+                small && el('p', { text: 'That may be too little memory for the voice model. Google TTS or a Cloud GPU is the safe choice.' }));
         }
 
         function renderDetail() {
             let body;
-            if (draft.mode === 'local') {
+            if (draft.mode === 'google') {
+                const voicePlaceholder = draft.google_engine === 'cloud'
+                    ? 'en-US-Neural2-F (default)'
+                    : draft.google_engine === 'gemini'
+                        ? 'Kore (default)'
+                        : 'Unused for gTTS';
+                const engineSelect = el('label', { class: 'jz-field' },
+                    el('span', { class: 'jz-label', text: 'Engine' }),
+                    el('select', {
+                        class: 'jz-input',
+                        onchange: (e) => { draft.google_engine = e.target.value; renderDetail(); },
+                    }, [
+                        ['auto', 'Auto (Cloud TTS if key set, else free gTTS)'],
+                        ['gtts', 'gTTS (free, no key, 0 API tokens)'],
+                        ['cloud', 'Google Cloud Text-to-Speech (API key)'],
+                        ['gemini', 'Gemini streaming TTS (uses Gemini / Google key)'],
+                    ].map(([val, label]) => el('option', { value: val, text: label, selected: val === draft.google_engine }))),
+                    el('span', { class: 'jz-help', text: 'gTTS runs free with zero API tokens. Cloud TTS and Gemini TTS offer higher quality voices.' }));
+                body = [
+                    engineSelect,
+                    textField({ label: 'Language', value: draft.google_lang, placeholder: 'en', help: 'BCP-47 or short code, e.g. en, hi, te, es, en-US.', onInput: (v) => { draft.google_lang = v || 'en'; } }),
+                    textField({ label: 'Voice name', value: draft.google_voice, placeholder: voicePlaceholder, help: draft.google_engine === 'gtts' ? 'Optional (only used by Cloud TTS or Gemini TTS).' : 'Leave blank for the default voice.', onInput: (v) => { draft.google_voice = v; } }),
+                    draft.google_engine === 'gemini' && textField({ label: 'Gemini TTS model', value: draft.google_model, placeholder: 'gemini-3.8-flash-lite-tts', onInput: (v) => { draft.google_model = v || 'gemini-3.8-flash-lite-tts'; } }),
+                    draft.google_engine !== 'gtts' && secretField({
+                        label: draft.google_engine === 'gemini' ? 'Google TTS API key (optional; falls back to Gemini key)' : 'Google Cloud TTS API key',
+                        saved: saved.google_api_key,
+                        placeholder: 'AIza…',
+                        onInput: (v) => { draft.google_api_key = v || null; },
+                        onClear: async () => {
+                            await saveSettings({ voice: { google_api_key: '' } });
+                            Object.assign(saved, S.settings.voice);
+                            toast('Removed saved Google TTS API key');
+                            renderDetail();
+                        },
+                    }),
+                ];
+            } else if (draft.mode === 'local') {
                 body = [
                     secretField({
                         label: 'Hugging Face token', saved: saved.hf_token, placeholder: 'hf_… (needed once, to download the voice model)',
@@ -685,6 +728,13 @@
                 onclick: async () => {
                     saveBtn.disabled = true;
                     const voice = { mode: draft.mode };
+                    if (draft.mode === 'google') {
+                        voice.google_engine = draft.google_engine;
+                        voice.google_voice = draft.google_voice;
+                        voice.google_lang = draft.google_lang;
+                        voice.google_model = draft.google_model;
+                        if (draft.google_api_key) voice.google_api_key = draft.google_api_key;
+                    }
                     if (draft.mode === 'local') {
                         voice.device = draft.device;
                         if (draft.hf_token) voice.hf_token = draft.hf_token;
@@ -696,7 +746,7 @@
                     try {
                         await saveSettings({ voice });
                         Object.assign(saved, S.settings.voice);
-                        draft.worker_token = draft.hf_token = null;
+                        draft.worker_token = draft.hf_token = draft.google_api_key = null;
                         toast(draft.mode === 'browser' ? 'Using the browser voice.' : 'Saved. Starting her voice…');
                         renderDetail();
                         if (onSaved) onSaved();
@@ -722,8 +772,12 @@
                 live.replaceChildren(callout('err', v.detail, v.hint && el('p', { text: v.hint }),
                     el('button', { class: 'jz-btn small ghost', type: 'button', onclick: async () => setStatus(await api('/api/voice/retry', {})) }, icon('refresh', 'jz-ic xs'), 'Try again')));
             } else if (v.state === 'ready') {
-                const where = v.mode === 'remote' ? 'Cloud GPU' : 'this computer';
-                live.replaceChildren(callout('ok', `Her voice is running on ${where}${v.gpu ? ` (${v.gpu})` : ''}.`));
+                if (v.mode === 'google') {
+                    live.replaceChildren(callout('ok', `Using Google TTS (${v.engine || 'gtts'}${v.voice ? ` · ${v.voice}` : ''}).`));
+                } else {
+                    const where = v.mode === 'remote' ? 'Cloud GPU' : 'this computer';
+                    live.replaceChildren(callout('ok', `Her voice is running on ${where}${v.gpu ? ` (${v.gpu})` : ''}.`));
+                }
             } else if (v.state === 'browser') {
                 live.replaceChildren(callout('ok', 'Using the browser voice.'));
             } else {
@@ -738,7 +792,7 @@
         return el('div', { class: 'jz-panel' },
             !compact && el('div', { class: 'jz-panel-head' },
                 el('h3', { class: 'jz-h3', text: 'Where does her voice run?' }),
-                el('p', { class: 'jz-sub', text: 'Kaki’s voice is CSM-1B, a speech model that runs on an NVIDIA GPU: yours, a rented one, or none at all.' })),
+                el('p', { class: 'jz-sub', text: 'Use Google TTS with no GPU, run CSM-1B on an NVIDIA GPU (yours or rented), or use your browser’s voice.' })),
             gpuBanner(), live, cards, detail);
     }
 
@@ -1325,7 +1379,8 @@
                 const v = st.voice || {};
                 const voiceLine = v.state === 'loading' ? 'Starting up. I’ll use my basic voice until it’s ready.'
                     : v.state === 'error' ? 'Needs attention (see Settings > Voice).'
-                        : v.mode === 'browser' ? 'Browser voice' : v.mode === 'remote' ? 'Cloud GPU' : 'This computer';
+                        : v.mode === 'google' ? `Google TTS${v.engine ? ` (${v.engine})` : ''}`
+                            : v.mode === 'browser' ? 'Browser voice' : v.mode === 'remote' ? 'Cloud GPU' : 'This computer';
                 return el('div', { class: 'jz-wiz-step center' },
                     SCENES.celebrate({ emoji: '🎉' }).node,
                     el('h2', { class: 'jz-wiz-title', text: 'All set!' }),

@@ -17,7 +17,9 @@ from core.config import get_env
 from core.llm import CHAT_PROVIDERS, PROVIDERS, LLMConfig
 
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-VOICE_MODES = ("local", "remote", "browser")
+VOICE_MODES = ("local", "remote", "google", "browser")
+GOOGLE_TTS_ENGINES = ("auto", "gtts", "cloud", "gemini")
+DEFAULT_GOOGLE_TTS_MODEL = "gemini-3.8-flash-lite-tts"
 MAX_STR = 4096
 AUTO_APPROVE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}(:\S{1,128})?$")
 MAX_MCP_SERVERS = 20
@@ -68,11 +70,19 @@ def _defaults() -> dict:
     helper = "gemini" if get_env("GEMINI_API_KEY") else ""
     worker_url = get_env("KAKI_WORKER_URL", "")
     mode = (get_env("KAKI_TTS_MODE") or ("remote" if worker_url else "local")).lower()
+    google_engine = (get_env("KAKI_GOOGLE_TTS_ENGINE") or "auto").strip().lower()
+    if google_engine not in GOOGLE_TTS_ENGINES:
+        google_engine = "auto"
     return {
         "version": 1,
         # An existing .env setup counts as onboarded, so the voice model loads at startup like before.
         "onboarded": bool(brain),
-        "brain": {"provider": brain, "helper": helper, "temperature": 0.8},
+        "brain": {
+            "provider": brain,
+            "helper": helper,
+            "cheap_model": (get_env("KAKI_LLM_CHEAP_MODEL") or "").strip(),
+            "temperature": 0.8,
+        },
         "providers": {pid: {"model": "", "base_url": "", "api_key": ""} for pid in PROVIDERS},
         "voice": {
             "mode": mode if mode in VOICE_MODES else "local",
@@ -80,6 +90,13 @@ def _defaults() -> dict:
             "worker_url": worker_url,
             "worker_token": "",
             "hf_token": "",
+            "google_engine": google_engine,
+            "google_voice": get_env("KAKI_GOOGLE_TTS_VOICE") or "",
+            "google_lang": get_env("KAKI_GOOGLE_TTS_LANG") or "en",
+            "google_tld": get_env("KAKI_GOOGLE_TTS_TLD") or "com",
+            "google_model": get_env("KAKI_GOOGLE_TTS_MODEL") or DEFAULT_GOOGLE_TTS_MODEL,
+            "google_speaking_rate": _env_float("KAKI_GOOGLE_TTS_RATE", 1.0),
+            "google_api_key": "",
         },
         # Empty values fall back to the environment (see tool_config()).
         "tools": {
@@ -180,6 +197,18 @@ class Settings:
         v["worker_url"] = v["worker_url"] or get_env("KAKI_WORKER_URL", "")
         v["worker_token"] = v["worker_token"] or get_env("KAKI_WORKER_TOKEN", "")
         v["hf_token"] = v["hf_token"] or get_env("HF_TOKEN", "")
+        eng = (v.get("google_engine") or get_env("KAKI_GOOGLE_TTS_ENGINE") or "auto").strip().lower()
+        v["google_engine"] = eng if eng in GOOGLE_TTS_ENGINES else "auto"
+        v["google_voice"] = v.get("google_voice") or get_env("KAKI_GOOGLE_TTS_VOICE", "")
+        v["google_lang"] = v.get("google_lang") or get_env("KAKI_GOOGLE_TTS_LANG", "en")
+        v["google_tld"] = v.get("google_tld") or get_env("KAKI_GOOGLE_TTS_TLD", "com")
+        v["google_model"] = v.get("google_model") or get_env("KAKI_GOOGLE_TTS_MODEL", DEFAULT_GOOGLE_TTS_MODEL)
+        try:
+            rate = float(v.get("google_speaking_rate") or get_env("KAKI_GOOGLE_TTS_RATE", "1.0") or 1.0)
+        except ValueError:
+            rate = 1.0
+        v["google_speaking_rate"] = min(4.0, max(0.25, rate))
+        v["google_api_key"] = v.get("google_api_key") or get_env("GOOGLE_TTS_API_KEY", "")
         return v
 
     def api_key(self, provider: str) -> str:
@@ -352,6 +381,10 @@ class Settings:
         d["voice"]["worker_token"] = _mask(voice["worker_token"])
         d["voice"]["hf_token"] = _mask(voice["hf_token"])
         d["voice"]["worker_url"] = voice["worker_url"]
+        d["voice"]["google_api_key"] = _mask(voice["google_api_key"])
+        for key in ("google_engine", "google_voice", "google_lang", "google_tld", "google_model", "google_speaking_rate"):
+            d["voice"][key] = voice[key]
+        d["brain"]["cheap_model"] = self.cheap_model()
         return d
 
     # ---- writes ----
@@ -378,6 +411,8 @@ class Settings:
                 if brain["helper"] not in ("",) + CHAT_PROVIDERS:
                     raise ValueError("The helper must be a chat model provider")
                 d["brain"]["helper"] = brain["helper"]
+            if "cheap_model" in brain:
+                d["brain"]["cheap_model"] = _short_str(brain["cheap_model"], 256)
             if "temperature" in brain:
                 d["brain"]["temperature"] = min(2.0, max(0.0, float(brain["temperature"])))
 
@@ -404,7 +439,20 @@ class Settings:
                 d["voice"]["device"] = device
             if "worker_url" in voice:
                 d["voice"]["worker_url"] = normalize_worker_url(voice["worker_url"])
-            for secret in ("worker_token", "hf_token"):
+            if "google_engine" in voice:
+                eng = str(voice["google_engine"] or "auto").strip().lower()
+                if eng not in GOOGLE_TTS_ENGINES:
+                    raise ValueError(f"Google TTS engine must be one of: {', '.join(GOOGLE_TTS_ENGINES)}")
+                d["voice"]["google_engine"] = eng
+            for key in ("google_voice", "google_lang", "google_tld", "google_model"):
+                if key in voice:
+                    d["voice"][key] = _short_str(voice[key], 128)
+            if "google_speaking_rate" in voice:
+                rate = float(voice["google_speaking_rate"])
+                if not 0.25 <= rate <= 4.0:
+                    raise ValueError("Google TTS speaking rate must be between 0.25 and 4.0")
+                d["voice"]["google_speaking_rate"] = rate
+            for secret in ("worker_token", "hf_token", "google_api_key"):
                 if voice.get(secret) is not None:
                     d["voice"][secret] = str(voice[secret]).strip()[:MAX_STR]
 

@@ -29,6 +29,10 @@ requests
 PyJWT
 numpy
 
+# Optional: Google TTS without torch/CSM (KAKI_TTS_MODE=google, engine=gtts)
+# gTTS                        # free Google TTS synthesizer (0 API tokens)
+# av                          # PyAV audio decoder/resampler (MP3 -> 24 kHz PCM)
+
 # Optional: tools and memory. Kaki starts without any of these; each feature explains what to
 # install when it's switched on but missing.
 # paho-mqtt>=2.0              # MQTT publish/read tools (MQTT_HOST)

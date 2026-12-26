@@ -58,9 +58,10 @@ PROVIDERS: Dict[str, Provider] = {p.id: p for p in [
              blurb="Free and private. Pick any open model in a friendly desktop app.",
              tags=("Free", "Private", "Offline")),
     Provider("gemini", "Google Gemini", "openai", "https://generativelanguage.googleapis.com/v1beta/openai",
-             "gemini-3.5-flash", env_key="GEMINI_API_KEY", key_url="https://aistudio.google.com/apikey",
+             "gemini-3.5-flash-lite", env_key="GEMINI_API_KEY", key_url="https://aistudio.google.com/apikey",
              blurb="Quick and clever, with a generous free tier.",
-             tags=("Free tier", "Fast"), models=("gemini-3.5-flash",)),
+             tags=("Free tier", "Fast"),
+             models=("gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash", "gemini-2.5-flash-lite")),
     Provider("openai", "OpenAI", "openai", "https://api.openai.com/v1", "gpt-5-mini",
              env_key="OPENAI_API_KEY", key_url="https://platform.openai.com/api-keys",
              blurb="The GPT family of models.",
@@ -402,18 +403,22 @@ def _connect_error(cfg: LLMConfig, exc: Exception) -> LLMError:
 
 
 def _post_stream(cfg: LLMConfig, url: str, headers: dict, body: dict):
-    """POST a streaming request; retry once without `temperature` if the model refuses it."""
-    for attempt in (0, 1):
+    """POST a streaming request; retry once without `temperature` or `stream_options` if refused."""
+    for attempt in range(3):
         try:
             resp = requests.post(url, headers=headers, json=body, stream=True,
                                  timeout=(3 if cfg.spec.local else 10, cfg.timeout))
         except (requests.ConnectionError, requests.Timeout) as e:
             raise _connect_error(cfg, e) from None
-        if resp.status_code == 400 and attempt == 0 and "temperature" in body:
-            detail = _error_text(resp)
-            if "temperature" in detail.lower():
+        if resp.status_code in (400, 422) and attempt < 2:
+            detail = _error_text(resp).lower()
+            if "temperature" in body and "temperature" in detail and "tool" not in detail and "function" not in detail:
                 resp.close()
                 body = {k: v for k, v in body.items() if k != "temperature"}
+                continue
+            if "stream_options" in body and "stream_options" in detail:
+                resp.close()
+                body = {k: v for k, v in body.items() if k != "stream_options"}
                 continue
         if resp.status_code in (400, 404, 422, 501) and body.get("tools"):
             detail = _error_text(resp).lower()
@@ -564,7 +569,7 @@ def _stream_events(cfg: LLMConfig, messages: List[dict], tools: Optional[List[di
         msgs = ([{"role": "system", "content": system}] if system else []) + _openai_turns(tturns)
     else:
         msgs = ([{"role": "system", "content": system}] if system else []) + turns
-    body = {"messages": msgs, "stream": True}
+    body = {"messages": msgs, "stream": True, "stream_options": {"include_usage": True}}
     if cfg.model_id:
         body["model"] = cfg.model_id
     if cfg.temperature is not None:
@@ -585,8 +590,13 @@ def _stream_events(cfg: LLMConfig, messages: List[dict], tools: Optional[List[di
                 raise LLMError(f"{cfg.spec.name} stopped: {_error_text_from(ev)}")
             u = ev.get("usage") or {}
             if isinstance(u, dict) and u.get("prompt_tokens") is not None:
-                usage["in"] = u["prompt_tokens"]
-                usage["out"] = u.get("completion_tokens", 0)
+                pin = int(u["prompt_tokens"])
+                pout = int(u.get("completion_tokens") or 0)
+                if u.get("total_tokens") is not None:
+                    # Include thinking/reasoning tokens if a provider counts them in total_tokens beyond completion_tokens.
+                    pout = max(pout, int(u["total_tokens"]) - pin)
+                usage["in"] = pin
+                usage["out"] = pout
             for choice in ev.get("choices") or []:
                 delta = choice.get("delta") or {}
                 text = delta.get("content")
