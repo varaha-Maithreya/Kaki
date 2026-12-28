@@ -321,33 +321,3 @@ def mission_chat_reset():
         brain.reset_owner_session()
     telemetry.emit("chat_reset")
     return {"ok": True}
-
-
-# Mounted separately at /api/agenos (protected by local_only) so phone/laptop reach AgenOS via Kaki.
-agenos_router = APIRouter(prefix="/api/agenos", dependencies=[Depends(local_only)])
-
-
-@agenos_router.api_route("/{subpath:path}", methods=["GET", "POST"])
-async def agenos_proxy(subpath: str, request: Request):
-    from tools.agenos import agenos_request
-    from tools.registry import ToolError
-
-    clean = (subpath or "").strip().lstrip("/")
-    if not clean or ".." in clean:
-        raise HTTPException(status_code=400, detail="Invalid AgenOS path")
-    body = None
-    if request.method == "POST":
-        try:
-            body = await request.json()
-        except Exception:
-            body = {}
-    # Allow explicit unauthenticated testing against /gate/probe to demonstrate Horizon silent drops.
-    inject_horizon = clean != "gate/probe"
-    try:
-        code, data = await asyncio.to_thread(
-            agenos_request, request.method, "/" + clean, body, inject_horizon, 10.0
-        )
-    except ToolError as exc:
-        raise HTTPException(status_code=503, detail=str(exc))
-    from fastapi.responses import JSONResponse
-    return JSONResponse(status_code=code, content=data)

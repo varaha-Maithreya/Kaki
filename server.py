@@ -87,7 +87,6 @@ def _runtime_self_awareness() -> str:
         "Mission Control's browser window and say 'continue'.\n"
         "- Phone: phone_open_app('Google Home') -> phone_read_screen -> phone_tap/swipe -> phone_nav('home').\n"
         f"- Skills ({sandbox_name}, net on): creating reusable Python tools via run_python_task + skills_keep IS allowed."
-        "\n- AgenOS (PQC Rust OS): agenos_status/store_put/store_search/canvas_spawn/canvas_dissolve/atomic_run/snapshot/rollback — spawn live ephemeral UI nodes on the Infinite Spatial Canvas and store semantic objects with ML-DSA-65 capabilities."
         f"{self_edit_line}\n"
         "STYLE: Sharp, relaxed, human; 1-2 crisp sentences unless asked. Let <FELT_SENSE>/<INTERNAL_STATE>/<PURPOSE> shape tone."
     )
@@ -190,9 +189,8 @@ app.include_router(settings_router)
 from core.people_routes import router as people_router  # noqa: E402
 app.include_router(people_router)
 
-from core.mission_routes import agenos_router, router as mission_router  # noqa: E402
+from core.mission_routes import router as mission_router  # noqa: E402
 app.include_router(mission_router)
-app.include_router(agenos_router)
 
 # Optional routers other components add without touching this file: each is mounted if present,
 # so a public clone without that component still starts cleanly.
