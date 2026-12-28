@@ -448,7 +448,12 @@ class Engine:
             "\nPodman: installed (rootless containers via laptop_shell)"
             if self._has_podman else ""
         )
-        return f"<LIVE_STATE>\nLaptop browser: {browser_line}\nRunning shell processes: {proc_line}{podman_line}\n</LIVE_STATE>"
+        tts_engine = getattr(self.tts, "last_runtime_engine", "") if self.tts is not None else ""
+        tts_line = (
+            f"\nActive TTS engine (actual last reply): {tts_engine}"
+            if tts_engine else ""
+        )
+        return f"<LIVE_STATE>\nLaptop browser: {browser_line}\nRunning shell processes: {proc_line}{podman_line}{tts_line}\n</LIVE_STATE>"
 
     def emotion_block(self) -> str:
         """Live emotional state formatted for LLMBrain's system prompt."""

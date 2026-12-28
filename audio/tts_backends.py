@@ -409,6 +409,11 @@ DEFAULT_GOOGLE_CLOUD_VOICE = "en-US-Neural2-F"
 DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-lite-tts"
 DEFAULT_GEMINI_TTS_VOICE = "Kore"
 GEMINI_TTS_FALLBACK_MODELS = ("gemini-3.8-flash-tts",)
+GEMINI_TTS_GENERATE_FALLBACK_MODELS = (
+    "gemini-2.5-flash-preview-tts",
+    "gemini-3.1-flash-tts-preview",
+    "gemini-2.5-pro-preview-tts",
+)
 GOOGLE_CLOUD_TTS_URL = "https://texttospeech.googleapis.com/v1/text:synthesize"
 GEMINI_INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 SARVAM_TTS_URL = "https://api.sarvam.ai/text-to-speech"
@@ -676,6 +681,8 @@ class GoogleTTS:
 
         self.http = requests.Session()
         self.ref_voice = None
+        self.last_runtime_engine = ""
+        self._model_cooldowns: dict = {}
 
     def set_voice(self, path: Optional[str], text: Optional[str] = None):
         self.ref_voice = (path, text) if path else None
@@ -703,6 +710,7 @@ class GoogleTTS:
                 dur = state["samples"] / SAMPLE_RATE
                 total = time.time() - t0
                 if dur:
+                    self.last_runtime_engine = f"sarvam ({indic_lang or 'en-IN'})"
                     print(
                         f"[Sarvam TTS/bulbul] '{clean[:40]}' first audio {state['first']:.2f}s, "
                         f"{dur:.1f}s audio in {total:.2f}s (RTF {total / dur:.2f})"
@@ -714,8 +722,10 @@ class GoogleTTS:
                     return
 
         if self.engine == "gtts":
+            self.last_runtime_engine = f"gTTS ({self.lang or 'en'})"
             self._synth_gtts(clean, on_audio, cancel)
         elif self.engine == "cloud":
+            self.last_runtime_engine = f"google-cloud ({self.voice or DEFAULT_GOOGLE_CLOUD_VOICE})"
             self._synth_cloud(clean, on_audio, cancel)
         else:
             self._synth_gemini(clean, on_audio, cancel)
@@ -797,9 +807,12 @@ class GoogleTTS:
                 models.append(m)
 
         last_err = None
+        now_mono = time.monotonic()
         for model in models:
             if cancel is not None and cancel.is_set():
                 return
+            if self._model_cooldowns.get(model, 0.0) > now_mono:
+                continue
             body = {
                 "model": model,
                 "input": [{"type": "user_input", "content": [{"type": "text", "text": text}]}],
@@ -824,6 +837,8 @@ class GoogleTTS:
                     except ValueError:
                         detail = resp.text or ""
                     last_err = _google_http_error("Gemini TTS", resp.status_code, detail)
+                    if resp.status_code == 429:
+                        self._model_cooldowns[model] = time.monotonic() + 300.0
                     print(f"[Google TTS/gemini] {model} HTTP {resp.status_code}, falling back...")
                     continue
                 pcm_buf = bytearray()
@@ -835,15 +850,71 @@ class GoogleTTS:
                         if delta.get("type") == "audio" and delta.get("data"):
                             pcm_buf.extend(base64.b64decode(delta["data"]))
                 if pcm_buf:
+                    self.last_runtime_engine = f"gemini ({model} / {voice_name})"
                     _emit_pcm_chunks(bytes(pcm_buf), emit, cancel)
                     return
                 print(f"[Google TTS/gemini] {model} returned empty audio, falling back...")
             finally:
                 resp.close()
 
+        # Fallback to Gemini generateContent neural TTS models (separate quota pool from interactions).
+        for model in GEMINI_TTS_GENERATE_FALLBACK_MODELS:
+            if cancel is not None and cancel.is_set():
+                return
+            if self._model_cooldowns.get(model, 0.0) > time.monotonic():
+                continue
+            gc_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            gc_body = {
+                "contents": [{"parts": [{"text": text}]}],
+                "generationConfig": {
+                    "responseModalities": ["AUDIO"],
+                    "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice_name}}},
+                },
+            }
+            try:
+                resp = self.http.post(gc_url, params={"key": key}, json=gc_body, timeout=(6, 45))
+            except (requests.ConnectionError, requests.Timeout) as exc:
+                last_err = TTSError(f"Couldn't reach Gemini TTS ({type(exc).__name__}).", "Check your internet connection and retry.")
+                print(f"[Google TTS/gemini] {model} network error ({type(exc).__name__}), falling back...")
+                continue
+            try:
+                if resp.status_code >= 400:
+                    detail = ""
+                    try:
+                        err = resp.json().get("error") or {}
+                        detail = err.get("message", "") if isinstance(err, dict) else str(err)
+                    except ValueError:
+                        detail = resp.text or ""
+                    last_err = _google_http_error("Gemini TTS", resp.status_code, detail)
+                    if resp.status_code == 429:
+                        self._model_cooldowns[model] = time.monotonic() + 300.0
+                    print(f"[Google TTS/gemini] {model} HTTP {resp.status_code}, falling back...")
+                    continue
+                data = resp.json()
+                parts = (((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+                pcm_buf = bytearray()
+                for part in parts:
+                    inline = part.get("inlineData") if isinstance(part, dict) else None
+                    if inline and inline.get("data"):
+                        pcm_buf.extend(base64.b64decode(inline["data"]))
+                if len(pcm_buf) % 2:
+                    pcm_buf.pop()
+                if pcm_buf:
+                    self.last_runtime_engine = f"gemini ({model} / {voice_name})"
+                    print(f"[Google TTS/gemini] using {model} ({voice_name})")
+                    _emit_pcm_chunks(bytes(pcm_buf), emit, cancel)
+                    return
+                print(f"[Google TTS/gemini] {model} returned empty audio, falling back...")
+            except Exception as exc:
+                print(f"[Google TTS/gemini] {model} parse error ({type(exc).__name__}), falling back...")
+                continue
+            finally:
+                resp.close()
+
         if cancel is None or not cancel.is_set():
             indic = _detect_indic_lang(text)
             fallback_lang = "te" if indic == "te-IN" else ("hi" if indic == "hi-IN" else (self.lang or "en"))
+            self.last_runtime_engine = f"gTTS fallback ({fallback_lang})"
             print(f"[Google TTS/gemini] falling back to gTTS ({fallback_lang})")
             self._synth_gtts(text, emit, cancel, lang_override=fallback_lang)
             return
