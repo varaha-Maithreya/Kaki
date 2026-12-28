@@ -251,6 +251,17 @@ def test_browser_aria_dropdown_select_xy_click_and_ocr(tmp_path, monkeypatch):
         assert len(parts[0]["inlineData"]["data"]) > 100
         assert "VERIFICATION_GATE_DETECTED" in parts[1]["text"]
         assert "where is TapHere?" in parts[1]["text"]
+
+        # Test browser_batch executing type + click in ONE call
+        batch_res = tools["browser_batch"].handler({
+            "actions": [
+                {"op": "type", "selector": "#color", "text": "Blue"},
+                {"op": "click", "text": "TapHere"},
+            ]
+        })
+        assert "Batch done: 1:type, 2:click" in batch_res
+        assert "blue" in batch_res
+        assert "XY_CLICKED" in batch_res
     finally:
         tools["browser_close"].handler({})
         server.shutdown()

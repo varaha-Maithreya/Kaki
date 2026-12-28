@@ -515,24 +515,13 @@ def make_tools(workspace_dir: Optional[str] = None) -> List[Tool]:
     return [
         Tool(
             name="laptop_shell",
-            description=(
-                "Run a bash command inside ~/AgentWorkspace on this Linux laptop (e.g., podman, curl, "
-                "python3, venvs, local services, network inspection). Set background=true for long pulls or "
-                "installs so it returns immediately with PID and log file. Kaki's own source, .env, "
-                "kaki_settings.json, and server are blocked by the constitution."
-            ),
+            description="Run bash in ~/AgentWorkspace (background=true for long pulls/installs).",
             parameters={
                 "type": "object",
                 "properties": {
-                    "command": {"type": "string", "description": "Bash command to run."},
-                    "timeout": {
-                        "type": "integer",
-                        "description": "Timeout in seconds (5-120, default 45).",
-                    },
-                    "background": {
-                        "type": "boolean",
-                        "description": "Run detached in background and return immediately with PID and log file (use for podman pulls/long installs).",
-                    },
+                    "command": {"type": "string"},
+                    "timeout": {"type": "integer"},
+                    "background": {"type": "boolean"},
                 },
                 "required": ["command"],
             },
@@ -545,23 +534,19 @@ def make_tools(workspace_dir: Optional[str] = None) -> List[Tool]:
         ),
         Tool(
             name="laptop_processes_list",
-            description=(
-                "List recent and currently running laptop_shell commands with their exact PIDs, "
-                "status (running/done/failed/killed), mode (fg/bg), and exit codes. Use this when "
-                "asked about a PID or process shown on the dashboard."
-            ),
+            description="List recent/running laptop_shell PIDs, status, and exit codes.",
             parameters={"type": "object", "properties": {}},
             handler=lambda args: _format_processes_list(),
             requires_approval=False,
         ),
         Tool(
             name="laptop_read_file",
-            description="Read a UTF-8 text file inside ~/AgentWorkspace.",
+            description="Read UTF-8 file in ~/AgentWorkspace.",
             parameters={
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "Relative path inside ~/AgentWorkspace."},
-                    "max_chars": {"type": "integer", "description": "Max characters to read (default 3500)."},
+                    "path": {"type": "string"},
+                    "max_chars": {"type": "integer"},
                 },
                 "required": ["path"],
             },
@@ -570,13 +555,13 @@ def make_tools(workspace_dir: Optional[str] = None) -> List[Tool]:
         ),
         Tool(
             name="laptop_write_file",
-            description="Create, overwrite, or append to a file inside ~/AgentWorkspace.",
+            description="Write/append file in ~/AgentWorkspace.",
             parameters={
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "Relative path inside ~/AgentWorkspace."},
-                    "content": {"type": "string", "description": "Text content to write."},
-                    "append": {"type": "boolean", "description": "Append instead of overwriting."},
+                    "path": {"type": "string"},
+                    "content": {"type": "string"},
+                    "append": {"type": "boolean"},
                 },
                 "required": ["path", "content"],
             },
@@ -587,15 +572,12 @@ def make_tools(workspace_dir: Optional[str] = None) -> List[Tool]:
         ),
         Tool(
             name="workspace_secret_set",
-            description=(
-                "Save an API key, token, or endpoint secret in ~/AgentWorkspace/secrets.json (0600 perms) "
-                "for your own skills and integrations."
-            ),
+            description="Save secret in ~/AgentWorkspace/secrets.json (0600).",
             parameters={
                 "type": "object",
                 "properties": {
-                    "key": {"type": "string", "description": "Secret key name (e.g. HA_URL, HA_TOKEN)."},
-                    "value": {"type": "string", "description": "Secret value to store."},
+                    "key": {"type": "string"},
+                    "value": {"type": "string"},
                 },
                 "required": ["key", "value"],
             },
@@ -604,12 +586,10 @@ def make_tools(workspace_dir: Optional[str] = None) -> List[Tool]:
         ),
         Tool(
             name="workspace_secret_get",
-            description="Retrieve a stored integration secret value from ~/AgentWorkspace/secrets.json.",
+            description="Read secret from ~/AgentWorkspace/secrets.json.",
             parameters={
                 "type": "object",
-                "properties": {
-                    "key": {"type": "string", "description": "Secret key name to retrieve."},
-                },
+                "properties": {"key": {"type": "string"}},
                 "required": ["key"],
             },
             handler=lambda args: ws.secret_get(args["key"]),
@@ -617,7 +597,7 @@ def make_tools(workspace_dir: Optional[str] = None) -> List[Tool]:
         ),
         Tool(
             name="workspace_secret_list",
-            description="List stored integration secret key names (never values) from ~/AgentWorkspace/secrets.json.",
+            description="List secret key names in ~/AgentWorkspace/secrets.json.",
             parameters={"type": "object", "properties": {}},
             handler=lambda args: ws.secret_list(),
             requires_approval=False,

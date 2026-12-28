@@ -159,17 +159,11 @@ def make_tools(bridge: PhoneBridge) -> List[Tool]:
         ),
         Tool(
             name="phone_open_app",
-            description=(
-                "Open an app on the phone by name (e.g. 'Google Home', 'SmartThings', 'WhatsApp', 'Spotify'). "
-                "Pair with phone_read_screen and phone_tap to control smart home lights/devices or operate "
-                "any installed app directly. Automatically returns the new UI tree when Accessibility is enabled."
-            ),
+            description="Open phone app by name/package; returns new UI tree.",
             handler=lambda a: bridge.call("open_app", {"app_name": str(a["app_name"])}),
             parameters={
                 "type": "object",
-                "properties": {
-                    "app_name": {"type": "string", "description": "App display name or Android package name"},
-                },
+                "properties": {"app_name": {"type": "string"}},
                 "required": ["app_name"],
             },
             requires_approval=False,
@@ -177,26 +171,22 @@ def make_tools(bridge: PhoneBridge) -> List[Tool]:
         ),
         Tool(
             name="phone_list_apps",
-            description="List installed launchable apps on the phone, optionally filtered by a search query.",
+            description="List installed phone apps.",
             handler=lambda a: bridge.call("list_apps", {"query": str(a.get("query") or "")}),
             parameters={
                 "type": "object",
-                "properties": {
-                    "query": {"type": "string", "description": "Optional case-insensitive filter"},
-                },
+                "properties": {"query": {"type": "string"}},
             },
             requires_approval=False,
             source="phone",
         ),
         Tool(
             name="phone_open_url",
-            description="Open an http(s) URL, geo: map link, or app deep link on the phone.",
+            description="Open URL or deep link on phone.",
             handler=lambda a: bridge.call("open_url", {"url": str(a["url"])}),
             parameters={
                 "type": "object",
-                "properties": {
-                    "url": {"type": "string", "description": "URL or deep link to open"},
-                },
+                "properties": {"url": {"type": "string"}},
                 "required": ["url"],
             },
             requires_approval=False,
@@ -204,7 +194,7 @@ def make_tools(bridge: PhoneBridge) -> List[Tool]:
         ),
         Tool(
             name="phone_media",
-            description="Control phone media playback or volume directly.",
+            description="Control phone media or volume.",
             handler=lambda a: bridge.call("media", {"command": str(a["command"])}),
             parameters={
                 "type": "object",
@@ -212,7 +202,6 @@ def make_tools(bridge: PhoneBridge) -> List[Tool]:
                     "command": {
                         "type": "string",
                         "enum": ["play_pause", "next", "previous", "volume_up", "volume_down", "mute"],
-                        "description": "Media or volume command",
                     },
                 },
                 "required": ["command"],
@@ -222,10 +211,7 @@ def make_tools(bridge: PhoneBridge) -> List[Tool]:
         ),
         Tool(
             name="phone_read_screen",
-            description=(
-                "Read the current phone screen via the fast Accessibility UI layer (returns numbered interactive "
-                "elements with labels, types, and coordinates — no screenshots). Requires Accessibility enabled."
-            ),
+            description="Read current phone UI tree (numbered elements).",
             handler=lambda a: bridge.call("read_screen", {}),
             parameters={"type": "object", "properties": {}},
             requires_approval=False,
@@ -233,11 +219,7 @@ def make_tools(bridge: PhoneBridge) -> List[Tool]:
         ),
         Tool(
             name="phone_tap",
-            description=(
-                "Tap a UI element on the phone screen by element_id (preferred, from phone_read_screen), "
-                "by visible text, or by (x, y) coordinates. Always ask the user verbally before tapping buttons "
-                "that send messages, place calls, delete data, or make purchases. Returns updated UI tree."
-            ),
+            description="Tap phone element by element_id, text, or (x,y); returns UI tree.",
             handler=lambda a: bridge.call(
                 "tap",
                 {
@@ -251,11 +233,11 @@ def make_tools(bridge: PhoneBridge) -> List[Tool]:
             parameters={
                 "type": "object",
                 "properties": {
-                    "element_id": {"type": "integer", "description": "Element number from phone_read_screen"},
-                    "text": {"type": "string", "description": "Visible text or content description to tap"},
-                    "x": {"type": "integer", "description": "X screen coordinate (if not using element_id/text)"},
-                    "y": {"type": "integer", "description": "Y screen coordinate (if not using element_id/text)"},
-                    "long_press": {"type": "boolean", "description": "Long-press instead of quick tap"},
+                    "element_id": {"type": "integer"},
+                    "text": {"type": "string"},
+                    "x": {"type": "integer"},
+                    "y": {"type": "integer"},
+                    "long_press": {"type": "boolean"},
                 },
             },
             requires_approval=False,
@@ -263,11 +245,7 @@ def make_tools(bridge: PhoneBridge) -> List[Tool]:
         ),
         Tool(
             name="phone_type",
-            description=(
-                "Type text into an input field on the phone screen via Accessibility (optionally clearing it "
-                "or pressing Enter/Search). Ask verbally before sending messages or submitting orders. "
-                "Returns updated UI tree."
-            ),
+            description="Type text into phone input field; returns UI tree.",
             handler=lambda a: bridge.call(
                 "type",
                 {
@@ -280,10 +258,10 @@ def make_tools(bridge: PhoneBridge) -> List[Tool]:
             parameters={
                 "type": "object",
                 "properties": {
-                    "text": {"type": "string", "description": "Text to enter"},
-                    "element_id": {"type": "integer", "description": "Optional target editable element number"},
-                    "clear": {"type": "boolean", "description": "Replace existing text"},
-                    "submit": {"type": "boolean", "description": "Press Enter/Search after typing"},
+                    "text": {"type": "string"},
+                    "element_id": {"type": "integer"},
+                    "clear": {"type": "boolean"},
+                    "submit": {"type": "boolean"},
                 },
                 "required": ["text"],
             },
@@ -292,10 +270,7 @@ def make_tools(bridge: PhoneBridge) -> List[Tool]:
         ),
         Tool(
             name="phone_swipe",
-            description=(
-                "Swipe or scroll on the phone screen ('up' scrolls down to see lower content, 'down' scrolls up). "
-                "Optionally pass explicit coordinates (x1, y1, x2, y2). Returns updated UI tree."
-            ),
+            description="Swipe/scroll phone screen ('up' reveals lower content).",
             handler=lambda a: bridge.call(
                 "swipe",
                 {
@@ -310,20 +285,12 @@ def make_tools(bridge: PhoneBridge) -> List[Tool]:
             parameters={
                 "type": "object",
                 "properties": {
-                    "direction": {
-                        "type": "string",
-                        "enum": ["up", "down", "left", "right"],
-                        "description": "Swipe direction",
-                    },
-                    "distance": {
-                        "type": "string",
-                        "enum": ["short", "medium", "long"],
-                        "description": "Swipe distance",
-                    },
-                    "x1": {"type": "integer", "description": "Optional start X"},
-                    "y1": {"type": "integer", "description": "Optional start Y"},
-                    "x2": {"type": "integer", "description": "Optional end X"},
-                    "y2": {"type": "integer", "description": "Optional end Y"},
+                    "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
+                    "distance": {"type": "string", "enum": ["short", "medium", "long"]},
+                    "x1": {"type": "integer"},
+                    "y1": {"type": "integer"},
+                    "x2": {"type": "integer"},
+                    "y2": {"type": "integer"},
                 },
             },
             requires_approval=False,
@@ -331,7 +298,7 @@ def make_tools(bridge: PhoneBridge) -> List[Tool]:
         ),
         Tool(
             name="phone_nav",
-            description="Press global Android navigation actions: back, home, recents, notifications, quick_settings, lock_screen.",
+            description="Android global nav: back, home, recents, notifications, quick_settings, lock_screen.",
             handler=lambda a: bridge.call("nav", {"action": str(a["action"])}),
             parameters={
                 "type": "object",
@@ -339,7 +306,6 @@ def make_tools(bridge: PhoneBridge) -> List[Tool]:
                     "action": {
                         "type": "string",
                         "enum": ["back", "home", "recents", "notifications", "quick_settings", "lock_screen"],
-                        "description": "Navigation action to trigger",
                     },
                 },
                 "required": ["action"],

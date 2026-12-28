@@ -26,7 +26,7 @@ from core.llm import LLMConfig, is_whole_brain
 from core.people import OWNER, PersonError, caller_prompt_block, current_scope
 
 MAX_SESSIONS = 100
-MAX_TURNS = 16          # exchanges of history kept per conversation
+MAX_TURNS = 8           # recent exchanges kept per conversation (PlasticMemory handles older recall)
 _OWNER_SESSION = "__owner__"
 _REFUSAL_RE = re.compile(
     r"i can'?t create|i can'?t bypass|i cannot create|i cannot bypass|can'?t finish alone|"
@@ -86,6 +86,7 @@ class LLMBrain:
         self.unify_owner_sessions = bool(unify_owner_sessions)
         self.live_state = live_state
         self._turn_tools: dict = {}
+        self._last_tools_used: dict = {}
         self._sessions: "OrderedDict[str, list]" = OrderedDict()
         self._lock = threading.Lock()
 
@@ -120,9 +121,11 @@ class LLMBrain:
             if self.unify_owner_sessions:
                 self._sessions.pop(_OWNER_SESSION, None)
                 self._turn_tools.pop(_OWNER_SESSION, None)
+                self._last_tools_used.pop(_OWNER_SESSION, None)
             else:
                 self._sessions.clear()
                 self._turn_tools.clear()
+                self._last_tools_used.clear()
 
     def sentences(self, user_text, session_id, cancel):
         person = self._person(session_id)
@@ -143,9 +146,10 @@ class LLMBrain:
                     system = f"{system}\n\n{em_block}"
             except Exception as e:
                 print(f"[Brain] emotion block failed: {e!r}")
+        ls_block = ""
         if self.live_state is not None:
             try:
-                ls_block = self.live_state()
+                ls_block = self.live_state() or ""
                 if ls_block:
                     system = f"{system}\n\n{ls_block}"
             except Exception as e:
@@ -153,14 +157,20 @@ class LLMBrain:
         if recall:
             system = f"{system}\n\n{recall}"
         messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": user_text}]
-        from core.agent import stream_with_tools
+        from core.agent import select_tool_names, stream_with_tools
         registry, gate = self.toolbox() if self.toolbox else (None, None)
         if len(self._turn_tools) > MAX_SESSIONS:
             self._turn_tools.clear()
         used = self._turn_tools[key] = []
+        tool_filter = None
+        if self.unify_owner_sessions and registry is not None and len(registry):
+            avail = {s["name"] for s in registry.specs()}
+            last_tools = self._last_tools_used.get(key, [])
+            tool_filter = select_tool_names(user_text, avail, live_state=ls_block, last_tools=last_tools)
         chunker = SentenceChunker()
         for delta in stream_with_tools(self._turn_cfg(), messages, registry, gate, cancel=cancel,
-                                       on_result=lambda call, result: used.append(call.name)):
+                                       on_result=lambda call, result: used.append(call.name),
+                                       tool_filter=tool_filter):
             yield from chunker.push(delta)
         yield from chunker.flush()
 
@@ -229,6 +239,7 @@ class LLMBrain:
             while len(self._sessions) > MAX_SESSIONS:
                 self._sessions.popitem(last=False)
         tools = self._turn_tools.pop(key, [])
+        self._last_tools_used[key] = list(tools)
         if not (user_text or "").strip():
             return
         mode = self.people.mood_mode(person)
@@ -292,6 +303,7 @@ class LLMBrain:
                 self._sessions.popitem(last=False)
         hook = self._memory_hook()
         tools = self._turn_tools.pop(key, [])
+        self._last_tools_used[key] = list(tools)
         try:
             from core.telemetry import telemetry
             telemetry.record_conversation(

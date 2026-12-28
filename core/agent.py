@@ -44,6 +44,8 @@ def _friendly_tool_status(name: str, args: dict) -> str:
         return "Running on laptop..."
     if name == "browser_ocr":
         return "Reading page visually (OCR)..."
+    if name == "browser_batch":
+        return "Running browser steps..."
     if name in ("browser_open", "browser_read", "browser_click", "browser_type", "browser_scroll", "browser_back"):
         return "Using laptop browser..."
     if name == "run_python_task":
@@ -53,6 +55,105 @@ def _friendly_tool_status(name: str, args: dict) -> str:
     return f"Using {name}..."
 
 MAX_ROUNDS = 12            # tool round-trips per turn before the model must answer in words
+
+_SNAPSHOT_TOOLS = frozenset({
+    "browser_open", "browser_read", "browser_click", "browser_type",
+    "browser_batch", "browser_scroll", "browser_back", "browser_ocr",
+    "phone_read_screen", "phone_tap", "phone_type", "phone_swipe", "phone_open_app",
+})
+
+_BROWSER_KW = re.compile(
+    r"\b(browser|web|site|url|http|https|gmail|email|mail|account|signup|sign up|login|log in|"
+    r"register|page|form|click|fill|dropdown|tab|otp|captcha|verify|verification|google\.com|"
+    r"submit|username|password|dashboard|portal|scroll)\b",
+    re.I,
+)
+_PHONE_KW = re.compile(
+    r"\b(phone|app|apps|screen|light|lights|lamp|lamps|room|thermostat|plug|switch|smartthings|"
+    r"google home|whatsapp|spotify|alarm|timer|volume|mute|music|play|pause|tap|swipe|"
+    r"android|call|text|sms|brightness)\b",
+    re.I,
+)
+_LAPTOP_KW = re.compile(
+    r"\b(laptop|terminal|shell|bash|command|pid|pids|process|processes|podman|docker|container|"
+    r"image|pull|home assistant|file|folder|dir|secret|secrets|api key|token|install|setup|set up|"
+    r"server|port|tailscale|curl|workspace|log|logs|kill|restart|status|check|running|run)\b",
+    re.I,
+)
+_SKILL_KW = re.compile(
+    r"\b(remind|reminder|reminders|schedule|cron|skill|skills|automate|automation|python|script|code)\b",
+    re.I,
+)
+_ACTION_FOLLOWUP_KW = re.compile(
+    r"\b(do it|go ahead|continue|proceed|keep going|try again|finish|start|open|close|fix|stop|next)\b",
+    re.I,
+)
+_GATEWAY_TOOLS = (
+    "browser_open", "browser_read", "browser_batch",
+    "laptop_shell", "laptop_processes_list",
+    "phone_open_app", "phone_read_screen",
+    "run_python_task",
+)
+
+
+def _prune_stale_snapshots(msgs: List[dict]) -> None:
+    """Keep only the newest UI/browser snapshot tool output in the active loop."""
+    last_idx = -1
+    for i, m in enumerate(msgs):
+        if m.get("role") == "tool" and m.get("name") in _SNAPSHOT_TOOLS:
+            last_idx = i
+    if last_idx <= 0:
+        return
+    for i in range(last_idx):
+        m = msgs[i]
+        if m.get("role") == "tool" and m.get("name") in _SNAPSHOT_TOOLS:
+            content = m.get("content") or ""
+            if len(content) > 140:
+                m["content"] = "[previous UI snapshot omitted — see latest]"
+
+
+def select_tool_names(
+    user_text: str,
+    available: set,
+    live_state: str = "",
+    last_tools: Optional[List[str]] = None,
+) -> set:
+    """Deterministic zero-LLM tool-group router to avoid sending all ~39 tool schemas on every turn."""
+    if not available:
+        return set()
+    txt = (user_text or "").strip()
+    lt = set(last_tools or ())
+    ls = live_state or ""
+    chosen = set()
+
+    def _add_prefix(*prefixes):
+        for name in available:
+            if any(name.startswith(p) for p in prefixes):
+                chosen.add(name)
+
+    browser_open = "Laptop browser: OPEN" in ls
+    proc_running = "Running shell processes: PID" in ls
+
+    if browser_open or any(t.startswith("browser_") for t in lt) or _BROWSER_KW.search(txt):
+        _add_prefix("browser_", "workspace_secret_")
+    if any(t.startswith("phone_") for t in lt) or _PHONE_KW.search(txt):
+        _add_prefix("phone_")
+    if proc_running or any(t.startswith("laptop_") for t in lt) or _LAPTOP_KW.search(txt):
+        _add_prefix("laptop_", "workspace_secret_")
+    if (
+        any(t.startswith(("skill_", "skills_", "reminder_")) or t == "run_python_task" for t in lt)
+        or _SKILL_KW.search(txt)
+    ):
+        _add_prefix("reminder_", "skills_", "skill_")
+        if "run_python_task" in available:
+            chosen.add("run_python_task")
+
+    if not chosen and _ACTION_FOLLOWUP_KW.search(txt):
+        for g in _GATEWAY_TOOLS:
+            if g in available:
+                chosen.add(g)
+
+    return chosen
 
 TOOL_GUIDE_RULES = """You can act in the real world through tools (smart home, MQTT devices, robots, calendar, reminders and
 any skills the person installed).
@@ -119,7 +220,8 @@ def _tool_messages(text: str, calls: List[ToolCall], results) -> List[dict]:
 
 
 def stream_with_tools(cfg: LLMConfig, messages: List[dict], registry, gate=None, cancel=None,
-                      max_rounds: int = MAX_ROUNDS, on_result: Optional[Callable] = None) -> Iterator[str]:
+                      max_rounds: int = MAX_ROUNDS, on_result: Optional[Callable] = None,
+                      tool_filter: Optional[set] = None) -> Iterator[str]:
     """
     Yield the reply's text deltas as they're written. When the model calls tools, run them (through
     the approval gate), feed the results back and keep streaming. Plain chat if tools are unsupported.
@@ -127,10 +229,19 @@ def stream_with_tools(cfg: LLMConfig, messages: List[dict], registry, gate=None,
     if registry is None or not len(registry) or not supports_tools(cfg):
         yield from stream_chat(cfg, messages, cancel=cancel)
         return
+    if tool_filter is not None and not tool_filter:
+        yield from stream_chat(cfg, messages, cancel=cancel)
+        return
     msgs = with_tool_guide(messages)
     any_text = False
     for round_no in range(max_rounds + 1):
-        specs = registry.specs() if round_no < max_rounds else None   # last round: words only
+        if round_no < max_rounds:
+            all_specs = registry.specs()
+            specs = [s for s in all_specs if s["name"] in tool_filter] if tool_filter is not None else all_specs
+            if not specs:
+                specs = None
+        else:
+            specs = None   # last round: words only
         call_msgs = (
             msgs + [{
                 "role": "user",
@@ -201,6 +312,7 @@ def stream_with_tools(cfg: LLMConfig, messages: List[dict], registry, gate=None,
             if on_result:
                 on_result(c, r)
         msgs += _tool_messages("".join(text), calls, results)
+        _prune_stale_snapshots(msgs)
 
 
 @dataclass

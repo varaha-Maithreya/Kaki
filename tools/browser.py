@@ -39,7 +39,7 @@ _SNAPSHOT_JS = """
   const items = [];
   let nextId = 1;
   for (const el of els) {
-    if (nextId > 80) break;
+    if (nextId > 60) break;
     if (!isVisible(el)) continue;
     const tag = el.tagName.toLowerCase();
     const role = (el.getAttribute('role') || '').toLowerCase();
@@ -88,7 +88,7 @@ _SNAPSHOT_JS = """
     .replace(/[ \\t]+/g, ' ')
     .replace(/\\n{3,}/g, '\\n\\n')
     .trim()
-    .slice(0, 1400);
+    .slice(0, 700);
 
   return {
     title: (document.title || '').slice(0, 120),
@@ -519,6 +519,111 @@ class LaptopBrowser:
 
         return self._run(_op, timeout=20.0)
 
+    def batch(self, actions: list) -> str:
+        """Execute up to 12 ordered browser actions in ONE round, returning only the final snapshot."""
+        if not isinstance(actions, list) or not actions:
+            raise ToolError("actions must be a non-empty list.")
+        steps = actions[:12]
+
+        def _click_with_retry(loc):
+            try:
+                loc.click(timeout=8000)
+            except Exception:
+                loc.click(timeout=5000, force=True)
+
+        def _fill_or_select(loc, val, submit=False):
+            tag = ""
+            try:
+                tag = (loc.evaluate("el => el.tagName.toLowerCase()") or "").strip()
+            except Exception:
+                pass
+            if tag == "select":
+                try:
+                    loc.select_option(label=val, timeout=10000)
+                except Exception:
+                    loc.select_option(value=val, timeout=10000)
+                return
+            loc.fill(val, timeout=10000)
+            if submit:
+                loc.press("Enter")
+
+        def _op(state):
+            if state.get("page") is None:
+                raise ToolError("No page is open. Call browser_open first.")
+            page = self._ensure_page(state)
+            done = []
+            for idx, step in enumerate(steps):
+                if not isinstance(step, dict):
+                    continue
+                op = str(step.get("op") or "").strip().lower()
+                eid = int(step.get("element_id") or 0)
+                sel = str(step.get("selector") or "").strip()
+                txt = str(step.get("text") or "")
+                try:
+                    if op == "type":
+                        if eid > 0:
+                            try:
+                                page.evaluate(_SNAPSHOT_JS)
+                            except Exception:
+                                pass
+                            _fill_or_select(
+                                page.locator(f'[data-kaki-id="{eid}"]').first,
+                                txt,
+                                bool(step.get("submit", False)),
+                            )
+                        elif sel:
+                            _fill_or_select(
+                                page.locator(sel).first,
+                                txt,
+                                bool(step.get("submit", False)),
+                            )
+                        else:
+                            page.keyboard.type(txt)
+                            if step.get("submit"):
+                                page.keyboard.press("Enter")
+                        page.wait_for_timeout(250)
+                        done.append(f"{idx+1}:type")
+                    elif op == "click":
+                        px = int(step.get("x") or 0)
+                        py = int(step.get("y") or 0)
+                        if px > 0 or py > 0:
+                            page.mouse.click(float(px), float(py))
+                        elif eid > 0:
+                            try:
+                                page.evaluate(_SNAPSHOT_JS)
+                            except Exception:
+                                pass
+                            _click_with_retry(page.locator(f'[data-kaki-id="{eid}"]').first)
+                        elif sel:
+                            _click_with_retry(page.locator(sel).first)
+                        elif txt.strip():
+                            try:
+                                _click_with_retry(page.get_by_text(txt.strip(), exact=False).locator("visible=true").first)
+                            except Exception:
+                                _click_with_retry(page.get_by_text(txt.strip(), exact=False).first)
+                        else:
+                            raise ToolError("click needs element_id, text, selector, or x/y.")
+                        page.wait_for_timeout(500)
+                        done.append(f"{idx+1}:click")
+                    elif op == "scroll":
+                        dy = -600 if txt.strip().lower() == "up" else 600
+                        page.evaluate(f"window.scrollBy(0, {dy})")
+                        page.wait_for_timeout(250)
+                        done.append(f"{idx+1}:scroll")
+                    elif op == "wait":
+                        ms = max(0, min(int(step.get("ms") or 500), 3000))
+                        page.wait_for_timeout(ms)
+                        done.append(f"{idx+1}:wait")
+                    else:
+                        done.append(f"{idx+1}:skip({op})")
+                except Exception as exc:
+                    snap = self._safe_snapshot(page, action=f"batch err@{idx+1}")
+                    return f"Batch stopped at step {idx+1} ({op}): {exc}\nDone: {', '.join(done)}\n\n{snap}"
+            snap = self._safe_snapshot(page, action=f"batch ({len(done)} ops)")
+            return f"Batch done: {', '.join(done)}\n\n{snap}"
+
+        return self._run(_op, timeout=60.0)
+
     def back(self) -> str:
         def _op(state):
             if state.get("page") is None:
@@ -556,15 +661,12 @@ def make_tools(browser: Optional[LaptopBrowser] = None, workspace_dir: Optional[
     return [
         Tool(
             name="browser_open",
-            description=(
-                "Open an http:// or https:// URL in the laptop's persistent headless browser "
-                "(~/AgentWorkspace/browser_profile) and return visible text plus numbered interactive elements."
-            ),
+            description="Open http(s) URL in persistent headless browser; returns snapshot.",
             parameters={
                 "type": "object",
                 "properties": {
-                    "url": {"type": "string", "description": "Full http:// or https:// URL to open."},
-                    "wait_ms": {"type": "integer", "description": "Extra wait after load in ms (default 1200)."},
+                    "url": {"type": "string"},
+                    "wait_ms": {"type": "integer"},
                 },
                 "required": ["url"],
             },
@@ -573,24 +675,47 @@ def make_tools(browser: Optional[LaptopBrowser] = None, workspace_dir: Optional[
         ),
         Tool(
             name="browser_read",
-            description="Read the currently open browser tab (title, URL, text summary, interactive elements).",
+            description="Read current browser tab snapshot.",
             parameters={"type": "object", "properties": {}},
             handler=lambda args: b.read(),
             requires_approval=False,
         ),
         Tool(
-            name="browser_ocr",
-            description=(
-                "Visually read the current 1280x800 browser screenshot using OCR/vision. Returns visible text, "
-                "labels, dialogs, errors, and approximate (x, y) pixel coordinates for interactive controls."
-            ),
+            name="browser_batch",
+            description="Run up to 12 browser ops (type/click/scroll/wait) in one round; returns final snapshot.",
             parameters={
                 "type": "object",
                 "properties": {
-                    "question": {
-                        "type": "string",
-                        "description": "Optional focus question (e.g. 'where is the Month dropdown?').",
+                    "actions": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "op": {"type": "string", "enum": ["type", "click", "scroll", "wait"]},
+                                "element_id": {"type": "integer"},
+                                "selector": {"type": "string"},
+                                "text": {"type": "string"},
+                                "x": {"type": "integer"},
+                                "y": {"type": "integer"},
+                                "submit": {"type": "boolean"},
+                                "ms": {"type": "integer"},
+                            },
+                            "required": ["op"],
+                        },
                     },
+                },
+                "required": ["actions"],
+            },
+            handler=lambda args: b.batch(args.get("actions") or []),
+            requires_approval=True,
+        ),
+        Tool(
+            name="browser_ocr",
+            description="OCR current 1280x800 screenshot; returns visible text and (x,y) coords.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string"},
                 },
             },
             handler=lambda args: b.ocr(args.get("question", "")),
@@ -598,18 +723,15 @@ def make_tools(browser: Optional[LaptopBrowser] = None, workspace_dir: Optional[
         ),
         Tool(
             name="browser_click",
-            description=(
-                "Click an interactive element in the browser by element_id, visible text, CSS selector, "
-                "or (x, y) pixel coordinates from browser_ocr."
-            ),
+            description="Click element by element_id, text, selector, or (x,y).",
             parameters={
                 "type": "object",
                 "properties": {
-                    "element_id": {"type": "integer", "description": "Number from the latest browser snapshot."},
-                    "text": {"type": "string", "description": "Visible text match to click."},
-                    "selector": {"type": "string", "description": "CSS selector to click."},
-                    "x": {"type": "integer", "description": "Viewport X pixel coordinate (0-1280) from browser_ocr."},
-                    "y": {"type": "integer", "description": "Viewport Y pixel coordinate (0-800) from browser_ocr."},
+                    "element_id": {"type": "integer"},
+                    "text": {"type": "string"},
+                    "selector": {"type": "string"},
+                    "x": {"type": "integer"},
+                    "y": {"type": "integer"},
                 },
             },
             handler=lambda args: b.click(
@@ -623,14 +745,14 @@ def make_tools(browser: Optional[LaptopBrowser] = None, workspace_dir: Optional[
         ),
         Tool(
             name="browser_type",
-            description="Type text into a browser input by element_id, CSS selector, or currently focused field.",
+            description="Fill/select input by element_id or selector, or type into focus.",
             parameters={
                 "type": "object",
                 "properties": {
-                    "text": {"type": "string", "description": "Text to fill/type."},
-                    "element_id": {"type": "integer", "description": "Number from the latest browser snapshot."},
-                    "selector": {"type": "string", "description": "CSS selector of the input."},
-                    "submit": {"type": "boolean", "description": "Press Enter after typing."},
+                    "text": {"type": "string"},
+                    "element_id": {"type": "integer"},
+                    "selector": {"type": "string"},
+                    "submit": {"type": "boolean"},
                 },
                 "required": ["text"],
             },
@@ -644,11 +766,11 @@ def make_tools(browser: Optional[LaptopBrowser] = None, workspace_dir: Optional[
         ),
         Tool(
             name="browser_scroll",
-            description="Scroll the current browser page up or down and return an updated snapshot.",
+            description="Scroll page 'down' or 'up'.",
             parameters={
                 "type": "object",
                 "properties": {
-                    "direction": {"type": "string", "description": "'down' (default) or 'up'."},
+                    "direction": {"type": "string"},
                 },
             },
             handler=lambda args: b.scroll(args.get("direction", "down")),
@@ -656,14 +778,14 @@ def make_tools(browser: Optional[LaptopBrowser] = None, workspace_dir: Optional[
         ),
         Tool(
             name="browser_back",
-            description="Navigate back one page in the laptop browser and return an updated snapshot.",
+            description="Go back one page in browser.",
             parameters={"type": "object", "properties": {}},
             handler=lambda args: b.back(),
             requires_approval=False,
         ),
         Tool(
             name="browser_close",
-            description="Close the laptop browser cleanly (cookies/profile remain persisted).",
+            description="Close browser (profile persists).",
             parameters={"type": "object", "properties": {}},
             handler=lambda args: b.close(),
             requires_approval=False,

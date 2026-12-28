@@ -301,3 +301,55 @@ def test_unified_owner_sessions_live_state_refusal_filter_and_reset(monkeypatch)
     assert mr._source_label("dash_abc123") == "Laptop"
     assert mr._source_label("aaaa1111bbbb2222cccc3333dddd4444") == "Phone"
     assert mr.mission_chat_reset() == {"ok": True}
+
+
+def test_deterministic_tool_router_snapshot_pruning_and_compact_prompt():
+    import server as server_mod
+    from core.agent import _prune_stale_snapshots, select_tool_names
+
+    avail = {
+        "browser_open", "browser_read", "browser_batch", "browser_click",
+        "phone_open_app", "phone_read_screen", "phone_tap",
+        "laptop_shell", "laptop_processes_list", "workspace_secret_set",
+        "reminder_add", "run_python_task", "skills_list",
+    }
+
+    # Pure casual chat -> ZERO tool schemas sent!
+    assert select_tool_names("how are you today?", avail, live_state="Laptop browser: closed") == set()
+    assert select_tool_names("thanks!", avail, live_state="") == set()
+
+    # Gmail/signup -> browser + secrets only (no phone or skills bloat)
+    gm = select_tool_names("create a gmail account", avail, live_state="Laptop browser: closed")
+    assert "browser_open" in gm and "browser_batch" in gm and "workspace_secret_set" in gm
+    assert "phone_tap" not in gm and "skills_list" not in gm
+
+    # Browser OPEN in LIVE_STATE -> browser tools always included
+    bo = select_tool_names("go ahead", avail, live_state='Laptop browser: OPEN at "Signup" (https://accounts.google.com)')
+    assert "browser_read" in bo and "browser_batch" in bo
+
+    # Smart home -> phone tools only
+    ph = select_tool_names("turn on living room light", avail, live_state="Laptop browser: closed")
+    assert "phone_open_app" in ph and "phone_tap" in ph
+    assert "browser_open" not in ph
+
+    # Ambiguous follow-up with nothing open -> compact gateway set
+    gw = select_tool_names("do it", avail, live_state="Laptop browser: closed")
+    assert "browser_open" in gw and "laptop_shell" in gw and "phone_open_app" in gw
+    assert "phone_tap" not in gw
+
+    # Snapshot pruning keeps newest intact, collapses older snapshots
+    msgs = [
+        {"role": "tool", "name": "browser_open", "content": "A" * 500},
+        {"role": "tool", "name": "browser_click", "content": "B" * 500},
+        {"role": "tool", "name": "browser_type", "content": "LATEST_" + "C" * 300},
+    ]
+    _prune_stale_snapshots(msgs)
+    assert "omitted" in msgs[0]["content"]
+    assert "omitted" in msgs[1]["content"]
+    assert msgs[2]["content"].startswith("LATEST_")
+
+    # Compressed system prompt stays crisp
+    awareness = server_mod._runtime_self_awareness()
+    assert len(awareness) < 2200, f"Prompt too long: {len(awareness)} chars"
+    assert "browser_batch" in awareness
+    assert "EMOTIONAL_MEMORY" in awareness
