@@ -229,3 +229,75 @@ def test_transcribe_endpoint_strips_mime_and_handles_none(monkeypatch):
         server_mod.TranscribeRequest(audio_b64="A" * 64, mime_type="audio/wav")
     )
     assert out2 == {"text": ""}
+
+
+def test_unified_owner_sessions_live_state_refusal_filter_and_reset(monkeypatch):
+    import threading
+    import core.agent as agent_mod
+    import core.mission_routes as mr
+    import server as server_mod
+    from core.brains import LLMBrain
+    from core.llm import LLMConfig
+
+    seen = []
+
+    def fake_stream(cfg, messages, tools=None, cancel=None, max_tokens=1024):
+        seen.append(messages)
+        yield "Okay."
+
+    monkeypatch.setattr(agent_mod, "stream_chat", fake_stream)
+    monkeypatch.setattr(agent_mod, "stream_events", fake_stream)
+    monkeypatch.setattr(agent_mod, "supports_tools", lambda cfg: True)
+
+    observed = []
+
+    class StubHook:
+        def context(self, q):
+            return ""
+
+        def observe_later(self, user_text, reply=""):
+            observed.append((user_text, reply))
+            return None
+
+    brain = LLMBrain(
+        LLMConfig(provider="openai", api_key="k", model="m"),
+        memory=lambda: StubHook(),
+        unify_owner_sessions=True,
+        live_state=lambda: "<LIVE_STATE>\nLaptop browser: OPEN\n</LIVE_STATE>",
+    )
+
+    # Turn 1 from Phone UUID
+    out1 = list(brain.sentences("remember maple77", "aaaa1111bbbb2222cccc3333dddd4444", threading.Event()))
+    brain.remember("aaaa1111bbbb2222cccc3333dddd4444", "remember maple77", out1)
+    assert "<LIVE_STATE>" in seen[0][0]["content"]
+    assert observed == [("remember maple77", "Okay.")]
+
+    # Turn 2 from Laptop dashboard sees Turn 1 history
+    list(brain.sentences("what did I say?", "dash_xyz123", threading.Event()))
+    roles_contents = [(m["role"], m["content"]) for m in seen[1]]
+    assert ("user", "remember maple77") in roles_contents
+    assert ("assistant", "Okay.") in roles_contents
+
+    # Refusal reply is NOT stored in PlasticMemory
+    brain.remember("dash_xyz123", "create gmail", ["I can't create a Gmail account for myself, because Google requires phone verification."])
+    assert len(observed) == 1
+
+    # Reset clears unified history
+    brain.reset_owner_session()
+    list(brain.sentences("hello again", "dash_xyz123", threading.Event()))
+    assert not any(m["content"] == "remember maple77" for m in seen[2])
+
+    # Confirm /api/mission/chat/reset route is mounted and returns ok
+    paths = set()
+    for r in server_mod.app.routes:
+        if getattr(r, "path", ""):
+            paths.add(r.path)
+        orig = getattr(r, "original_router", None)
+        if orig is not None:
+            for sub in getattr(orig, "routes", ()):
+                if getattr(sub, "path", ""):
+                    paths.add(sub.path)
+    assert "/api/mission/chat/reset" in paths
+    assert mr._source_label("dash_abc123") == "Laptop"
+    assert mr._source_label("aaaa1111bbbb2222cccc3333dddd4444") == "Phone"
+    assert mr.mission_chat_reset() == {"ok": True}

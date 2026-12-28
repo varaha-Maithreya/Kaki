@@ -198,7 +198,8 @@ class Engine:
             if not pid:
                 raise LLMError("Choose a brain for Kaki.", "Open Settings > Brain and pick a provider.")
             brain = build_brain(self.settings, self._system_prompt, toolbox=self.toolbox, memory=self.memory_hook,
-                                inner=self.inner_life, people=self.people, emotion=self.emotion_block)
+                                inner=self.inner_life, people=self.people, emotion=self.emotion_block,
+                                unify_owner_sessions=True, live_state=self.live_state_block)
         except LLMError as e:
             err = (str(e), e.hint)
         except RuntimeError as e:
@@ -405,6 +406,34 @@ class Engine:
                 self._mind = EmotionalMind(self._body, Personality(), state_file="data/mind_state.json")
             body = self._body
         return body.get_affect()
+
+    def live_state_block(self) -> str:
+        """Compact live snapshot of the laptop browser and running shell processes for LLMBrain."""
+        browser_line = "closed"
+        proc_line = "none"
+        try:
+            from tools.browser import laptop_browser
+            _, meta = laptop_browser.get_live_frame(refresh=False)
+            if meta.get("open"):
+                title = (meta.get("title") or "").strip()[:80]
+                url = (meta.get("url") or "").strip()[:140]
+                browser_line = (
+                    f'OPEN at "{title}" ({url}) — call browser_read to continue; '
+                    "do NOT call browser_open to restart."
+                )
+        except Exception:
+            pass
+        try:
+            from tools.laptop import laptop_processes
+            running = [p for p in laptop_processes.list_all() if p.get("status") == "running"]
+            if running:
+                proc_line = "; ".join(
+                    f"PID {p.get('pid')} ({str(p.get('command') or '')[:60]})"
+                    for p in running[:5]
+                )
+        except Exception:
+            pass
+        return f"<LIVE_STATE>\nLaptop browser: {browser_line}\nRunning shell processes: {proc_line}\n</LIVE_STATE>"
 
     def emotion_block(self) -> str:
         """Live emotional state formatted for LLMBrain's system prompt."""

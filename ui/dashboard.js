@@ -972,7 +972,8 @@
     if (k === "browser_frame") return { cls: "ok", title: `🌐 ${ev.action || "frame"}`, body: ev.url || "" };
     if (k === "browser_closed") return { cls: "warn", title: "🌐 Browser closed", body: "" };
     if (k === "emotion_update") return { cls: "ok", title: "♥ Emotion appraised", body: JSON.stringify(ev.emotions || {}) };
-    if (k === "conversation") return { cls: "ok", title: "💬 Turn logged", body: (ev.entry && ev.entry.user) || "" };
+    if (k === "conversation") return { cls: "ok", title: `💬 ${(ev.entry && ev.entry.source) || "Chat"} turn`, body: (ev.entry && ev.entry.user) || "" };
+    if (k === "chat_reset") return { cls: "warn", title: "↺ Shared chat context reset", body: "" };
     return null;
   }
 
@@ -990,10 +991,19 @@
     while (feed.children.length > 80) feed.lastElementChild.remove();
   }
 
+  function sourceLabel(c) {
+    if (c && c.source) return c.source;
+    const sid = String((c && c.session_id) || "");
+    if (sid === "dashboard" || sid.startsWith("dash_")) return "Laptop";
+    if (/^[0-9a-f]{32}$/i.test(sid)) return "Phone";
+    return "Web";
+  }
+
   function convHtml(c) {
     const tools = (c.tools || []).map((t) => `<span class="tool-pill">${esc(t)}</span>`).join("");
+    const src = sourceLabel(c);
     return `<div class="conv-item">
-      <div class="row-between"><span class="muted">${esc(c.time || "")}</span><span class="muted">${esc(c.session_id || "")}</span></div>
+      <div class="row-between"><span class="muted">${esc(c.time || "")}</span><span class="tool-pill">${esc(src)}</span></div>
       <div class="conv-user"><strong>You:</strong> ${esc(c.user || "")}</div>
       <div class="conv-reply"><strong>${esc(state.agentName)}:</strong> ${esc(c.reply || "")}</div>
       ${tools ? `<div class="tools-wrap">${tools}</div>` : ""}
@@ -1125,12 +1135,20 @@
       renderEmotion(state.emotion);
       holo.triggerShockwave(dominantEmotionInfo(state.emotion).hex);
     } else if (ev.kind === "conversation") {
+      const entry = ev.entry || {};
+      const src = sourceLabel(entry);
       const el = $("conv-list");
       const empty = el.querySelector(".empty-inline");
       if (empty) empty.remove();
-      el.insertAdjacentHTML("beforeend", convHtml(ev.entry));
+      el.insertAdjacentHTML("beforeend", convHtml(entry));
       el.scrollTop = el.scrollHeight;
+      if (src === "Phone" && !$("cmd-send").disabled && !state.isRecording && entry.reply) {
+        showReplyBanner(`[Phone] ${entry.reply}`, 7000);
+      }
       fetch("/api/mission/state").then((r) => (r.ok ? r.json() : null)).then((d) => d && renderEmotion(d.emotion)).catch(() => {});
+    } else if (ev.kind === "chat_reset") {
+      setWhisper("CONTEXT CLEARED", "idle");
+      showReplyBanner("Shared Phone + Laptop chat context cleared.", 4000);
     }
     addFeedItem(ev);
   }
@@ -1210,6 +1228,13 @@
   });
   $("btn-clear-feed").addEventListener("click", () => {
     $("activity-feed").innerHTML = `<div class="empty-inline">Waiting for live events…</div>`;
+  });
+  $("btn-reset-chat").addEventListener("click", async () => {
+    const r = await fetch("/api/mission/chat/reset", { method: "POST" });
+    if (r.ok) {
+      setWhisper("CONTEXT CLEARED", "idle");
+      showReplyBanner("Shared Phone + Laptop context reset.", 4000);
+    }
   });
 
   // ---- Command Sender (shared by typing & voice mic) ----

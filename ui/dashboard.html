@@ -104,7 +104,10 @@
   <aside id="drawer-chats" class="glass-drawer hidden">
     <div class="drawer-head">
       <span>Conversations Today <small id="conv-date" class="muted"></small></span>
-      <button class="icon-btn" data-close-drawer="drawer-chats" type="button">✕</button>
+      <div class="head-mini">
+        <button id="btn-reset-chat" class="tiny-btn danger" type="button" title="Clear shared phone+laptop context">Reset</button>
+        <button class="icon-btn" data-close-drawer="drawer-chats" type="button">✕</button>
+      </div>
     </div>
     <div id="conv-list" class="drawer-body scroll-col"></div>
   </aside>

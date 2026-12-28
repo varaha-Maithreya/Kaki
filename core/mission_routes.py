@@ -159,6 +159,19 @@ def _emotion_snapshot() -> Dict[str, Any]:
     }
 
 
+def _source_label(session_id: str) -> str:
+    sid = str(session_id or "")
+    if sid == "dashboard" or sid.startswith("dash_"):
+        return "Laptop"
+    if len(sid) == 32 and all(c in "0123456789abcdefABCDEF" for c in sid):
+        return "Phone"
+    return "Web"
+
+
+def _attach_sources(rows):
+    return [dict(r, source=_source_label(r.get("session_id", ""))) for r in (rows or ())]
+
+
 @router.get("/state")
 def mission_state():
     from core import identity
@@ -176,7 +189,7 @@ def mission_state():
         "browser": browser_meta,
         "terminals": laptop_processes.list_all(),
         "events": telemetry.recent_events(60),
-        "conversations": telemetry.conversations_today(80),
+        "conversations": _attach_sources(telemetry.conversations_today(80)),
     }
 
 
@@ -253,5 +266,14 @@ def mission_terminal_kill(proc_id: str):
 def mission_conversations():
     return {
         "date": datetime.datetime.now().strftime("%Y-%m-%d"),
-        "conversations": telemetry.conversations_today(100),
+        "conversations": _attach_sources(telemetry.conversations_today(100)),
     }
+
+
+@router.post("/chat/reset")
+def mission_chat_reset():
+    brain = getattr(engine, "brain", None)
+    if brain is not None and hasattr(brain, "reset_owner_session"):
+        brain.reset_owner_session()
+    telemetry.emit("chat_reset")
+    return {"ok": True}

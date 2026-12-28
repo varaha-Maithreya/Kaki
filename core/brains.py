@@ -15,6 +15,7 @@ prompt (words only, never numbers), and each finished turn feeds Kaki's drives.
 """
 
 import dataclasses
+import re
 import threading
 from collections import OrderedDict
 from typing import Optional
@@ -26,6 +27,12 @@ from core.people import OWNER, PersonError, caller_prompt_block, current_scope
 
 MAX_SESSIONS = 100
 MAX_TURNS = 16          # exchanges of history kept per conversation
+_OWNER_SESSION = "__owner__"
+_REFUSAL_RE = re.compile(
+    r"i can'?t create|i can'?t bypass|i cannot create|i cannot bypass|can'?t finish alone|"
+    r"i don'?t have access|i can'?t get past|మన గత సంభాషణల్లోనే|అకౌంట్ క్రియేట్ చేయలేనని",
+    re.I,
+)
 
 DEFAULT_SYSTEM_PROMPT = """You are Kaki: warm, witty, quick, a little playful, and genuinely curious about the person you're talking to.
 
@@ -56,14 +63,17 @@ class LLMBrain:
     kind = "llm"
 
     def __init__(self, cfg: LLMConfig, system_prompt: Optional[str] = None, toolbox=None, memory=None, inner=None,
-                 people=None, cheap_model: str = "", emotion=None):
+                 people=None, cheap_model: str = "", emotion=None, unify_owner_sessions: bool = False,
+                 live_state=None):
         """toolbox: optional callable -> (ToolRegistry, ApprovalGate), read on every turn.
         memory: optional callable -> EmotionGatedMemory or None (None = feature off), read on every turn.
         inner: optional callable -> InnerLife. Without one, the constitution is still added to the prompt.
         people: optional core.people.PeopleManager. Sessions it has bound to a verified person are answered
         from THAT person's own memory, reminders, bond and self-model (never the owner's, never anyone
         else's); every other session is the owner's, exactly as before.
-        emotion: optional callable -> str (<INTERNAL_STATE> prompt injection from EmotionalMind)."""
+        emotion: optional callable -> str (<INTERNAL_STATE> prompt injection from EmotionalMind).
+        unify_owner_sessions: share one owner conversation history across phone, dashboard, and web.
+        live_state: optional callable -> str (<LIVE_STATE> live browser/process snapshot)."""
         cfg.check()
         self.people = people
         self.cfg = cfg
@@ -73,6 +83,8 @@ class LLMBrain:
         self.memory = memory
         self.inner = inner
         self.emotion = emotion
+        self.unify_owner_sessions = bool(unify_owner_sessions)
+        self.live_state = live_state
         self._turn_tools: dict = {}
         self._sessions: "OrderedDict[str, list]" = OrderedDict()
         self._lock = threading.Lock()
@@ -100,13 +112,26 @@ class LLMBrain:
             print(f"[Brain] frugal plan unavailable: {e!r}")
         return self.cfg
 
+    def _owner_key(self, session_id):
+        return _OWNER_SESSION if self.unify_owner_sessions else session_id
+
+    def reset_owner_session(self):
+        with self._lock:
+            if self.unify_owner_sessions:
+                self._sessions.pop(_OWNER_SESSION, None)
+                self._turn_tools.pop(_OWNER_SESSION, None)
+            else:
+                self._sessions.clear()
+                self._turn_tools.clear()
+
     def sentences(self, user_text, session_id, cancel):
         person = self._person(session_id)
         if not person.is_owner:
             yield from self._person_sentences(person, user_text, session_id, cancel)
             return
+        key = self._owner_key(session_id)
         with self._lock:
-            history = list(self._sessions.get(session_id, ()))
+            history = list(self._sessions.get(key, ()))
             system = self.system_prompt
         hook = self._memory_hook()
         recall = hook.context(user_text) if hook is not None else ""
@@ -118,6 +143,13 @@ class LLMBrain:
                     system = f"{system}\n\n{em_block}"
             except Exception as e:
                 print(f"[Brain] emotion block failed: {e!r}")
+        if self.live_state is not None:
+            try:
+                ls_block = self.live_state()
+                if ls_block:
+                    system = f"{system}\n\n{ls_block}"
+            except Exception as e:
+                print(f"[Brain] live state block failed: {e!r}")
         if recall:
             system = f"{system}\n\n{recall}"
         messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": user_text}]
@@ -125,7 +157,7 @@ class LLMBrain:
         registry, gate = self.toolbox() if self.toolbox else (None, None)
         if len(self._turn_tools) > MAX_SESSIONS:
             self._turn_tools.clear()
-        used = self._turn_tools[session_id] = []
+        used = self._turn_tools[key] = []
         chunker = SentenceChunker()
         for delta in stream_with_tools(self._turn_cfg(), messages, registry, gate, cancel=cancel,
                                        on_result=lambda call, result: used.append(call.name)):
@@ -247,9 +279,10 @@ class LLMBrain:
         if not person.is_owner:
             self._remember_person(person, session_id, user_text, spoken)
             return
+        key = self._owner_key(session_id)
         with self._lock:
-            history = self._sessions.setdefault(session_id, [])
-            self._sessions.move_to_end(session_id)
+            history = self._sessions.setdefault(key, [])
+            self._sessions.move_to_end(key)
             history.append({"role": "user", "content": user_text})
             said = " ".join(s for s in spoken if s).strip()
             if said:
@@ -258,7 +291,7 @@ class LLMBrain:
             while len(self._sessions) > MAX_SESSIONS:
                 self._sessions.popitem(last=False)
         hook = self._memory_hook()
-        tools = self._turn_tools.pop(session_id, [])
+        tools = self._turn_tools.pop(key, [])
         try:
             from core.telemetry import telemetry
             telemetry.record_conversation(
@@ -270,7 +303,8 @@ class LLMBrain:
         except Exception:
             pass
         inner = self._inner()
-        if hook is not None and (user_text or "").strip():
+        skip_memory = bool(said and _REFUSAL_RE.search(said))
+        if hook is not None and (user_text or "").strip() and not skip_memory:
             fut = hook.observe_later(user_text, reply=said)      # off the event loop: embedding + save
             if inner is not None and fut is not None:
                 # How surprising the moment was to memory = how wrong Kaki's expectations were on the
@@ -300,7 +334,7 @@ class LLMBrain:
 
 
 def build_brain(settings, system_prompt: Optional[str] = None, toolbox=None, memory=None, inner=None, people=None,
-                emotion=None):
+                emotion=None, unify_owner_sessions: bool = False, live_state=None):
     """The brain the settings ask for. Raises LLMError / RuntimeError with a friendly message.
     A whole-brain provider (the optional enterprise CRM agent) is loaded lazily through core/plugins.py and
     owns its own tools and memory, so `toolbox`, `memory` and `inner` only apply to LLMBrain."""
@@ -308,4 +342,5 @@ def build_brain(settings, system_prompt: Optional[str] = None, toolbox=None, mem
     if is_whole_brain(provider):
         return plugins.build_brain(provider, settings, system_prompt=system_prompt, people=people)
     return LLMBrain(settings.llm_config(provider), system_prompt, toolbox=toolbox, memory=memory, inner=inner,
-                    people=people, cheap_model=settings.cheap_model(), emotion=emotion)
+                    people=people, cheap_model=settings.cheap_model(), emotion=emotion,
+                    unify_owner_sessions=unify_owner_sessions, live_state=live_state)
