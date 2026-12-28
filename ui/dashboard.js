@@ -1785,6 +1785,7 @@
       const d = await r.json();
       renderStatus(d);
       renderEmotion(d.emotion);
+      renderBrowserMeta(d.browser);
       for (const t of d.terminals || []) state.terminals.set(t.id, t);
       renderTerminalsList();
       for (const id of state.openPopups) updatePopup(id);

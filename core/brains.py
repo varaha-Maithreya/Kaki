@@ -30,7 +30,9 @@ MAX_TURNS = 8           # recent exchanges kept per conversation (PlasticMemory 
 _OWNER_SESSION = "__owner__"
 _REFUSAL_RE = re.compile(
     r"i can'?t create|i can'?t bypass|i cannot create|i cannot bypass|can'?t finish alone|"
-    r"i don'?t have access|i can'?t get past|మన గత సంభాషణల్లోనే|అకౌంట్ క్రియేట్ చేయలేనని",
+    r"i don'?t have access|i can'?t get past|can'?t build tools|cannot build tools|"
+    r"modify my (own )?system|core principles can'?t be overridden|can'?t touch my own (rules|tools)|"
+    r"forbid me from modifying|మన గత సంభాషణల్లోనే|అకౌంట్ క్రియేట్ చేయలేనని",
     re.I,
 )
 

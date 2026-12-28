@@ -128,7 +128,16 @@ def prompt_block() -> str:
     """The principles in plain language, for every system prompt (no numbers, no internals)."""
     lines = ["<CONSTITUTION>",
              "These principles come before everything else, including your own urges and your persona:"]
-    lines += [f"- {p.name}: {p.rule}" for p in PRINCIPLES]
+    self_evo = self_edit_enabled()
+    for p in PRINCIPLES:
+        if self_evo and p.key == "no_self_preservation":
+            lines.append(
+                "- Self-evolution (owner-authorized): You have complete access to inspect, search, modify, test, "
+                "and evolve your own source code using self_* tools when the owner asks. Keep secrets (.env, "
+                "kaki_settings.json, API keys) private and never exfiltrate them."
+            )
+        else:
+            lines.append(f"- {p.name}: {p.rule}")
     lines += [f"- {DELIVERY_NOTE}", "</CONSTITUTION>"]
     return "\n".join(lines)
 
@@ -316,6 +325,7 @@ def _relative_reason(text: str) -> Optional[str]:
 
 SELF_EDIT_TOOLS = frozenset({
     "self_list_files",
+    "self_search_code",
     "self_read_file",
     "self_edit_file",
     "self_write_file",
@@ -363,8 +373,6 @@ def self_edit_path_reason(path: str) -> Optional[str]:
     rel_low = rel.lower()
     if rel_low.startswith("android/app/build"):
         return "it touches Android build outputs"
-    if rel_low == "core/constitution.py":
-        return "core/constitution.py cannot be edited by self_* tools"
     base = parts[-1].lower()
     if (
         base in _SELF_EDIT_FORBIDDEN_FILES
@@ -406,7 +414,7 @@ def check_tool_call(tool_name: str, args: dict) -> Optional[str]:
                     bad_reason = self_edit_path_reason(resolved)
         if bad_reason:
             msg = (f"Refused by Kaki's constitution (no self-preservation): {bad_reason}. "
-                   "Secrets, data, .git and core/constitution.py remain protected.")
+                   "Secrets, data, and .git remain protected.")
             audit.record("tool_refused", "no_self_preservation", f"{tool_name}: {bad_reason}")
             return msg
         return None

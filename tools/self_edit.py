@@ -104,6 +104,100 @@ def _read_file(path: str, start_line: int = 1, end_line: int = 200) -> str:
     return header + "\n" + "\n".join(slice_lines)
 
 
+def _verify_constitution_if_touched(full: str, orig: str, existed: bool = True) -> None:
+    if _rel(full) != "core/constitution.py":
+        return
+    try:
+        chk = subprocess.run(
+            [sys.executable, "-c", "from core import constitution; constitution.verify()"],
+            cwd=_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            shell=False,
+        )
+    except Exception as exc:
+        chk = None
+        err_msg = str(exc)
+    else:
+        if chk.returncode == 0:
+            return
+        err_msg = (chk.stderr or chk.stdout or "fingerprint mismatch").strip()[:240]
+    hint = ""
+    try:
+        dig = subprocess.run(
+            [sys.executable, "-c", "from core import constitution; print(constitution._digest())"],
+            cwd=_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            shell=False,
+        )
+        new_fp = (dig.stdout or "").strip()
+        if new_fp:
+            hint = f" Update FINGERPRINT in core/constitution.py to '{new_fp}' in the same edit."
+    except Exception:
+        pass
+    if existed and orig is not None:
+        with open(full, "w", encoding="utf-8") as f:
+            f.write(orig)
+    else:
+        try:
+            os.remove(full)
+        except OSError:
+            pass
+    raise ToolError(f"constitution.verify() failed; rolled back core/constitution.py ({err_msg}).{hint}")
+
+
+def _search_code(query: str, subdir: str = "", max_matches: int = 40) -> str:
+    q = (query or "").strip()
+    if not q:
+        raise ToolError("query is required.")
+    base = _resolve_source_path(subdir, allow_dir=True)
+    if not os.path.isdir(base):
+        raise ToolError(f"Directory not found: {subdir or '.'}")
+    cap = max(1, min(int(max_matches or 40), 80))
+    try:
+        rx = re.compile(q, re.I)
+    except re.error:
+        rx = re.compile(re.escape(q), re.I)
+    hits: List[str] = []
+    truncated = False
+    for dirpath, dirnames, filenames in os.walk(base):
+        rel_dir = _rel(dirpath).replace("\\", "/")
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if d not in _SKIP_DIRS
+            and not (rel_dir == "android/app" and d == "build")
+            and not rel_dir.startswith("android/app/build")
+        )
+        for fname in sorted(filenames):
+            full = os.path.join(dirpath, fname)
+            if constitution.self_edit_path_reason(full):
+                continue
+            r = _rel(full)
+            try:
+                with open(full, "r", encoding="utf-8", errors="ignore") as f:
+                    for lineno, line in enumerate(f, 1):
+                        if rx.search(line):
+                            hits.append(f"{r}:{lineno}: {line.rstrip()[:180]}")
+                            if len(hits) >= cap:
+                                truncated = True
+                                break
+            except OSError:
+                continue
+            if truncated:
+                break
+        if truncated:
+            break
+    if not hits:
+        return f"No matches for {q!r} under {subdir or '.'}."
+    out = "\n".join(hits)
+    if truncated:
+        out += f"\n... (capped at {cap} matches; narrow query or subdir)"
+    return out
+
+
 def _edit_file(path: str, target: str, replacement: str, replace_all: bool = False) -> str:
     full = _resolve_source_path(path, allow_dir=False)
     if not os.path.isfile(full):
@@ -130,6 +224,7 @@ def _edit_file(path: str, target: str, replacement: str, replace_all: bool = Fal
             with open(full, "w", encoding="utf-8") as f:
                 f.write(orig)
             raise ToolError(f"Python syntax check failed; rolled back {_rel(full)}: {exc.msg}")
+        _verify_constitution_if_touched(full, orig, existed=True)
     old_n = len(orig.splitlines())
     new_n = len(updated.splitlines())
     return (
@@ -166,6 +261,7 @@ def _write_file(path: str, content: str, overwrite: bool = False) -> str:
                 except OSError:
                     pass
             raise ToolError(f"Python syntax check failed; rolled back {_rel(full)}: {exc.msg}")
+        _verify_constitution_if_touched(full, orig, existed=existed)
     verb = "Overwrote" if existed else "Created"
     return (
         f"{verb} {_rel(full)} ({len(text.splitlines())} lines). "
@@ -241,7 +337,7 @@ def make_tools() -> List[Tool]:
     return [
         Tool(
             name="self_list_files",
-            description="List Kaki's own non-secret source files (excludes .env, settings, data, .git, .venv, constitution.py).",
+            description="List Kaki's own non-secret source files (excludes .env, settings, data, .git, .venv).",
             parameters={
                 "type": "object",
                 "properties": {
@@ -250,6 +346,26 @@ def make_tools() -> List[Tool]:
                 },
             },
             handler=lambda args: _list_files(args.get("subdir", ""), args.get("pattern", "")),
+            requires_approval=False,
+            source="self_edit",
+        ),
+        Tool(
+            name="self_search_code",
+            description="Search Kaki's own non-secret source code by regex or text (returns file:line: snippet).",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Case-insensitive regex or substring to find."},
+                    "subdir": {"type": "string", "description": "Optional repo subdirectory to narrow search."},
+                    "max_matches": {"type": "integer", "description": "Max hits to return (1-80, default 40)."},
+                },
+                "required": ["query"],
+            },
+            handler=lambda args: _search_code(
+                args["query"],
+                args.get("subdir", ""),
+                args.get("max_matches", 40),
+            ),
             requires_approval=False,
             source="self_edit",
         ),

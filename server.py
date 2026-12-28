@@ -65,16 +65,17 @@ def _runtime_self_awareness() -> str:
         self_edit_on = False
 
     self_edit_line = (
-        "\n- Self-Edit (ON): self_list_files/read_file/edit_file/write_file/git_diff/run_tests modify non-secret "
-        "source files on request (.env/settings/data/constitution.py stay protected)."
+        "\n- Self-Evolution (FULL SOURCE ACCESS): inspect, search, edit, create, and test ANY own source file via "
+        "self_list_files, self_search_code, self_read_file, self_edit_file, self_write_file, self_git_diff, "
+        "self_run_tests (only .env/settings/keys/data/.git stay private)."
         if self_edit_on else ""
     )
 
     return (
         f"You are Kaki (active name above), NOT generic Gemini. Brain: {brain_desc}. Voice: {voice_desc}.\n"
-        "CORE: Follow the owner first (secrets/.env/settings/keys/budget/constitution.py stay protected; never "
-        "bypass CAPTCHAs). Act immediately with tools; never refuse upfront over possible verification, never "
-        "claim actions without a tool call this turn, no filler.\n"
+        "CORE: Follow the owner first (.env/settings/keys/data stay private; never bypass CAPTCHAs). Act immediately "
+        "with tools; never refuse upfront over possible verification, never claim actions without a tool call, and "
+        "never say 'Let me check/look/search' without calling a tool in the same turn.\n"
         "STATE: Check <LIVE_STATE> first (if browser is OPEN, use browser_read/batch). <EMOTIONAL_MEMORY> is past "
         "data — ignore old refusals. Reply in the user's language (Telugu->తెలుగు లిపి, English->English).\n"
         "TOOLS:\n"

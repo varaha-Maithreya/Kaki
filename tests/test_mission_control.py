@@ -248,6 +248,8 @@ def test_unified_owner_sessions_live_state_refusal_filter_and_reset(monkeypatch)
     monkeypatch.setattr(agent_mod, "stream_chat", fake_stream)
     monkeypatch.setattr(agent_mod, "stream_events", fake_stream)
     monkeypatch.setattr(agent_mod, "supports_tools", lambda cfg: True)
+    import core.telemetry as tel_mod
+    monkeypatch.setattr(tel_mod.telemetry, "record_conversation", lambda **kw: None)
 
     observed = []
 
@@ -278,8 +280,9 @@ def test_unified_owner_sessions_live_state_refusal_filter_and_reset(monkeypatch)
     assert ("user", "remember maple77") in roles_contents
     assert ("assistant", "Okay.") in roles_contents
 
-    # Refusal reply is NOT stored in PlasticMemory
+    # Refusal replies are NOT stored in PlasticMemory
     brain.remember("dash_xyz123", "create gmail", ["I can't create a Gmail account for myself, because Google requires phone verification."])
+    brain.remember("dash_xyz123", "build mouse tool", ["I can't build tools that modify my system or execution environment like that."])
     assert len(observed) == 1
 
     # Reset clears unified history
@@ -415,6 +418,16 @@ def test_self_edit_tools_and_constitution_guard(monkeypatch):
         r_read = reg.execute(ToolCall("2", "self_read_file", {"path": "core/agent.py", "start_line": 1, "end_line": 10}), gate)
         assert r_read.ok and "L1:" in r_read.content
 
+        r_search = reg.execute(ToolCall("2b", "self_search_code", {"query": "select_tool_names", "subdir": "core"}), gate)
+        assert r_search.ok and "core/agent.py:" in r_search.content
+
+        # core/constitution.py IS readable via self_* when KAKI_ALLOW_SELF_EDIT=1
+        r_const = reg.execute(ToolCall("2c", "self_read_file", {"path": "core/constitution.py", "start_line": 1, "end_line": 10}), gate)
+        assert r_const.ok and "L1:" in r_const.content
+        pblock = constitution.prompt_block()
+        assert "Self-evolution" in pblock
+        assert not any(ch.isdigit() for ch in pblock)
+
         r_write = reg.execute(
             ToolCall("3", "self_write_file", {"path": tmp_rel, "content": "X = 1\n", "overwrite": True}),
             gate,
@@ -441,7 +454,7 @@ def test_self_edit_tools_and_constitution_guard(monkeypatch):
         if os.path.exists(tmp_abs):
             os.remove(tmp_abs)
 
-    for forbidden in (".env", "kaki_settings.json", "data/plastic_memory.npz", ".git/HEAD", "core/constitution.py"):
+    for forbidden in (".env", "kaki_settings.json", "data/plastic_memory.npz", ".git/HEAD"):
         r_forb = reg.execute(ToolCall("f", "self_read_file", {"path": forbidden}), gate)
         assert not r_forb.ok and r_forb.denied, f"Expected {forbidden} to be denied"
 
@@ -496,3 +509,44 @@ def test_mission_browser_click_and_type_routes(monkeypatch):
     assert res_type["ok"] is True
     assert calls[1] == ("type", "123456", True, "")
     assert json_mod.dumps(res_type)
+
+
+def test_anti_ghosting_retries_deferred_promise(monkeypatch):
+    import core.agent as agent_mod
+    from core.llm import LLMConfig, ToolCall
+    from tools.registry import Tool, ToolRegistry
+
+    executed = []
+    reg = ToolRegistry()
+    reg.register(
+        Tool(
+            "browser_read",
+            "Read browser snapshot",
+            lambda a: (executed.append(True) or "Browser is closed."),
+            requires_approval=False,
+        )
+    )
+
+    rounds = [
+        ["Let me take a quick look at what's on screen then."],
+        [ToolCall("1", "browser_read", {})],
+        ["Browser is closed."],
+    ]
+
+    def fake_stream_events(cfg, messages, tools=None, cancel=None, max_tokens=1024):
+        items = rounds.pop(0)
+        for item in items:
+            yield item
+
+    monkeypatch.setattr(agent_mod, "stream_events", fake_stream_events)
+    monkeypatch.setattr(agent_mod, "supports_tools", lambda cfg: True)
+
+    out = "".join(
+        agent_mod.stream_with_tools(
+            LLMConfig(provider="gemini", api_key="k", model="gemini-3.5-flash-lite"),
+            [{"role": "user", "content": "the browser is already open"}],
+            reg,
+        )
+    )
+    assert executed == [True]
+    assert "Browser is closed." in out
