@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#030712" />
   <title>jasmine — JARVIS Console</title>
   <link rel="stylesheet" href="dashboard.css" />
 </head>
@@ -11,11 +12,25 @@
   <canvas id="jarvis-canvas"></canvas>
   <div class="hud-vignette"></div>
 
+  <!-- Subtle Stark HUD corner reticles (non-interactive) -->
+  <div class="hud-corner tl" aria-hidden="true"></div>
+  <div class="hud-corner tr" aria-hidden="true"></div>
+  <div class="hud-corner bl" aria-hidden="true"></div>
+  <div class="hud-corner br" aria-hidden="true"></div>
+
   <!-- Minimal floating center whisper (no card, no box) -->
   <div class="center-whisper" id="center-whisper">
     <div class="whisper-state" id="whisper-state">IDLE · STANDBY</div>
+    <div class="whisper-scan" id="whisper-scan" aria-hidden="true"></div>
     <div class="whisper-metrics" id="whisper-metrics">—</div>
   </div>
+
+  <!-- Clickable Stark bottom-left micro-telemetry (opens Engine drawer) -->
+  <button id="hud-mini" class="hud-mini" type="button" title="Open Emotional Engine &amp; Live Usage">
+    <div class="mini-line"><span id="mini-emo-dot" class="mini-dot"></span><span id="mini-emo-text">BALANCED</span></div>
+    <div class="mini-sub" id="mini-usage-text">0 TOK · $0.00 · 0 MEM</div>
+    <div class="mini-drives" id="mini-drives"></div>
+  </button>
 
   <!-- Minimal top-left identity edge -->
   <header class="hud-top-left">
@@ -27,16 +42,16 @@
     <a class="hud-pill" href="/">Orb</a>
   </header>
 
-  <!-- Minimal top-right on-demand dock (drawers all start closed) -->
+  <!-- Minimal top-right on-demand dock (all drawers start closed) -->
   <nav class="hud-top-right">
     <button id="dock-browser" class="hud-pill active-glow hidden" type="button">Browser</button>
-    <button id="dock-terms" class="hud-pill hidden" type="button">Terminals (0)</button>
+    <button id="dock-terms" class="hud-pill hidden" type="button">Terms (0)</button>
     <button class="hud-pill" data-drawer="drawer-engine" type="button">Engine</button>
     <button class="hud-pill" data-drawer="drawer-chats" type="button">Chats</button>
     <button class="hud-pill" data-drawer="drawer-log" type="button">Log</button>
   </nav>
 
-  <!-- Translucent glass drawers (all hidden by default until tapped) -->
+  <!-- Translucent glass drawers (hidden by default until tapped) -->
   <aside id="drawer-engine" class="glass-drawer hidden">
     <div class="drawer-head">
       <span>Emotional Engine &amp; Live Telemetry</span>
@@ -116,7 +131,7 @@
 
   <!-- Floating Live Browser Window (HIDDEN unless Kaki actually has a browser page open!) -->
   <section id="browser-float" class="holo-window browser-win hidden">
-    <div class="win-head">
+    <div class="win-head" data-drag-target="browser-float">
       <div class="win-title">
         <span class="led running"></span>
         <span id="browser-url" class="win-url"></span>
@@ -154,7 +169,10 @@
     </label>
     <button id="cmd-send" class="send-pill" type="submit">Send</button>
   </form>
-  <div id="cmd-reply" class="cmd-reply hidden"></div>
+  <div id="cmd-reply" class="cmd-reply hidden">
+    <span id="cmd-reply-text"></span>
+    <button id="cmd-reply-close" class="reply-close" type="button" aria-label="Dismiss">✕</button>
+  </div>
 
   <script src="https://unpkg.com/three@0.170.0/build/three.min.js"></script>
   <script src="dashboard.js"></script>
