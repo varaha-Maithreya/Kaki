@@ -56,13 +56,14 @@ class LLMBrain:
     kind = "llm"
 
     def __init__(self, cfg: LLMConfig, system_prompt: Optional[str] = None, toolbox=None, memory=None, inner=None,
-                 people=None, cheap_model: str = ""):
+                 people=None, cheap_model: str = "", emotion=None):
         """toolbox: optional callable -> (ToolRegistry, ApprovalGate), read on every turn.
         memory: optional callable -> EmotionGatedMemory or None (None = feature off), read on every turn.
         inner: optional callable -> InnerLife. Without one, the constitution is still added to the prompt.
         people: optional core.people.PeopleManager. Sessions it has bound to a verified person are answered
         from THAT person's own memory, reminders, bond and self-model (never the owner's, never anyone
-        else's); every other session is the owner's, exactly as before."""
+        else's); every other session is the owner's, exactly as before.
+        emotion: optional callable -> str (<INTERNAL_STATE> prompt injection from EmotionalMind)."""
         cfg.check()
         self.people = people
         self.cfg = cfg
@@ -71,6 +72,7 @@ class LLMBrain:
         self.toolbox = toolbox
         self.memory = memory
         self.inner = inner
+        self.emotion = emotion
         self._turn_tools: dict = {}
         self._sessions: "OrderedDict[str, list]" = OrderedDict()
         self._lock = threading.Lock()
@@ -109,6 +111,13 @@ class LLMBrain:
         hook = self._memory_hook()
         recall = hook.context(user_text) if hook is not None else ""
         system = f"{system}\n\n{self._inner_block(user_text)}"
+        if self.emotion is not None:
+            try:
+                em_block = self.emotion()
+                if em_block:
+                    system = f"{system}\n\n{em_block}"
+            except Exception as e:
+                print(f"[Brain] emotion block failed: {e!r}")
         if recall:
             system = f"{system}\n\n{recall}"
         messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": user_text}]
@@ -250,6 +259,16 @@ class LLMBrain:
                 self._sessions.popitem(last=False)
         hook = self._memory_hook()
         tools = self._turn_tools.pop(session_id, [])
+        try:
+            from core.telemetry import telemetry
+            telemetry.record_conversation(
+                session_id=str(session_id),
+                user_text=user_text,
+                reply=said,
+                tools=list(tools),
+            )
+        except Exception:
+            pass
         inner = self._inner()
         if hook is not None and (user_text or "").strip():
             fut = hook.observe_later(user_text, reply=said)      # off the event loop: embedding + save
@@ -280,7 +299,8 @@ class LLMBrain:
             return None
 
 
-def build_brain(settings, system_prompt: Optional[str] = None, toolbox=None, memory=None, inner=None, people=None):
+def build_brain(settings, system_prompt: Optional[str] = None, toolbox=None, memory=None, inner=None, people=None,
+                emotion=None):
     """The brain the settings ask for. Raises LLMError / RuntimeError with a friendly message.
     A whole-brain provider (the optional enterprise CRM agent) is loaded lazily through core/plugins.py and
     owns its own tools and memory, so `toolbox`, `memory` and `inner` only apply to LLMBrain."""
@@ -288,4 +308,4 @@ def build_brain(settings, system_prompt: Optional[str] = None, toolbox=None, mem
     if is_whole_brain(provider):
         return plugins.build_brain(provider, settings, system_prompt=system_prompt, people=people)
     return LLMBrain(settings.llm_config(provider), system_prompt, toolbox=toolbox, memory=memory, inner=inner,
-                    people=people, cheap_model=settings.cheap_model())
+                    people=people, cheap_model=settings.cheap_model(), emotion=emotion)

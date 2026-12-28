@@ -1,0 +1,231 @@
+import http.server
+import os
+import threading
+import time
+
+import pytest
+
+from core.telemetry import TelemetryHub, sanitize_tool_args
+from tools.browser import LaptopBrowser
+from tools.laptop import LaptopWorkspace, ProcessRegistry
+
+
+def test_telemetry_redaction_pubsub_and_conversations(tmp_path):
+    hub = TelemetryHub(data_dir=str(tmp_path))
+
+    redacted = sanitize_tool_args("workspace_secret_set", {"key": "API_TOKEN", "value": "top-secret-xyz"})
+    assert "API_TOKEN" in redacted
+    assert "top-secret-xyz" not in redacted
+    assert "REDACTED" in redacted
+
+    generic_redacted = sanitize_tool_args("custom_login", {"user": "jasmine", "password": "pw123"})
+    assert "pw123" not in generic_redacted
+    assert "REDACTED" in generic_redacted
+
+    q = hub.subscribe()
+    try:
+        ev = hub.emit("tool_start", tool="laptop_shell", label="Running...")
+        got = q.get(timeout=1.0)
+        assert got["id"] == ev["id"]
+        assert got["kind"] == "tool_start"
+    finally:
+        hub.unsubscribe(q)
+
+    hub.record_conversation("s1", "hello", "hi there", tools=["laptop_shell"])
+    convs = hub.conversations_today()
+    assert len(convs) == 1
+    assert convs[0]["user"] == "hello"
+    assert convs[0]["reply"] == "hi there"
+    assert convs[0]["tools"] == ["laptop_shell"]
+
+
+def test_process_registry_foreground_and_kill_background(tmp_path):
+    import tools.laptop as laptop_mod
+
+    ws = LaptopWorkspace(str(tmp_path))
+    reg = ProcessRegistry()
+    orig = laptop_mod.laptop_processes
+    laptop_mod.laptop_processes = reg
+    try:
+        res = ws.shell("echo mc-live-output")
+        assert "Exit code: 0" in res
+        assert "mc-live-output" in res
+        procs = reg.list_all()
+        assert len(procs) == 1
+        assert procs[0]["status"] == "done"
+        assert "mc-live-output" in procs[0]["tail"]
+
+        bg_res = ws.shell("sleep 30", background=True)
+        assert "Started in background (PID " in bg_res
+        procs2 = reg.list_all()
+        bg_entry = procs2[0]
+        assert bg_entry["status"] == "running"
+        assert bg_entry["background"] is True
+
+        k = reg.kill(bg_entry["id"])
+        assert k["ok"] is True
+        assert k["status"] == "killed"
+
+        # Confirm unknown ID fails cleanly
+        assert reg.kill("doesnotexist")["ok"] is False
+
+        # Wait briefly and verify status remains killed
+        time.sleep(0.1)
+        after = {p["id"]: p for p in reg.list_all()}[bg_entry["id"]]
+        assert after["status"] == "killed"
+    finally:
+        laptop_mod.laptop_processes = orig
+
+
+def test_browser_live_frame_capture_and_close(tmp_path):
+    html = b"<!doctype html><html><head><title>Frame Test</title></head><body><h1>Hello Frame</h1></body></html>"
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(html)
+
+        def log_message(self, format, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+
+    b = LaptopBrowser(workspace_dir=str(tmp_path))
+    try:
+        frame0, meta0 = b.get_live_frame()
+        assert frame0 is None
+        assert meta0["open"] is False
+
+        b.open_url(f"http://127.0.0.1:{port}/", wait_ms=100)
+        frame1, meta1 = b.get_live_frame()
+        assert frame1 is not None and len(frame1) > 500
+        assert frame1[:2] == b"\xff\xd8"  # JPEG header
+        assert meta1["open"] is True
+        assert meta1["title"] == "Frame Test"
+
+        b.close()
+        frame2, meta2 = b.get_live_frame()
+        assert frame2 is None
+        assert meta2["open"] is False
+    finally:
+        b.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_mission_control_endpoints(tmp_path):
+    from fastapi import HTTPException
+    import core.mission_routes as mr
+    import server as server_mod
+    import tools.laptop as laptop_mod
+
+    # Ensure router is mounted on FastAPI app (supports both flat routes and _IncludedRouter)
+    paths = set()
+    for r in server_mod.app.routes:
+        if getattr(r, "path", ""):
+            paths.add(r.path)
+        orig = getattr(r, "original_router", None)
+        if orig is not None:
+            for sub in getattr(orig, "routes", ()):
+                if getattr(sub, "path", ""):
+                    paths.add(sub.path)
+    assert "/api/mission/state" in paths
+    assert "/api/mission/stream" in paths
+    assert "/api/mission/browser/frame" in paths
+    assert "/api/mission/terminals" in paths
+    assert "/api/mission/terminals/{proc_id}/kill" in paths
+    assert "/api/mission/conversations" in paths
+
+    dash_path = os.path.join(os.path.dirname(os.path.abspath(server_mod.__file__)), "ui", "dashboard.html")
+    assert os.path.isfile(dash_path)
+    with open(dash_path, "r", encoding="utf-8") as f:
+        html = f.read()
+        assert "jarvis-canvas" in html
+        assert "three" in html.lower()
+        assert 'id="mic-btn"' in html
+
+    data = mr.mission_state()
+    for key in ("agent_name", "status", "phone", "emotion", "browser", "terminals", "events", "conversations"):
+        assert key in data
+    assert "affect" in data["emotion"]
+    assert "emotions" in data["emotion"]
+    assert "inner" in data["emotion"]
+    usage = data["emotion"]["usage"]
+    for ukey in ("calls_today", "tokens_today", "tokens_in_today", "tokens_out_today", "usd_today", "pressure"):
+        assert ukey in usage
+
+    # Confirm EmotionalMind persistence survives reload with non-zero emotions
+    from emotion.emotional_mind import EmotionalMind, Personality, Stimulus
+    from emotion.simulated_body import SimulatedBody
+
+    mind_file = str(tmp_path / "mind_state.json")
+    body = SimulatedBody(state_file=None)
+    mind1 = EmotionalMind(body, Personality(), state_file=mind_file)
+    mind1.recall_memory(Stimulus({"joy": 0.72, "affection": 0.55}))
+    mind2 = EmotionalMind(body, Personality(), state_file=mind_file)
+    em2 = mind2.get_active_emotions()
+    assert em2["joy"] > 0.5
+    assert em2["affection"] > 0.4
+
+    assert "terminals" in mr.mission_terminals()
+    assert "conversations" in mr.mission_conversations()
+    assert mr.mission_browser_frame().status_code in (200, 204)
+
+    with pytest.raises(HTTPException) as exc_info:
+        mr.mission_terminal_kill("nonexistent")
+    assert exc_info.value.status_code == 404
+
+    # Confirm kill works through route with a real background sleep in tmp_path
+    ws = LaptopWorkspace(str(tmp_path))
+    ws.shell("sleep 20", background=True)
+    running = [t for t in laptop_mod.laptop_processes.list_all() if t["status"] == "running" and "sleep 20" in t["command"]]
+    assert running
+    res = mr.mission_terminal_kill(running[0]["id"])
+    assert res["ok"] is True
+    assert res["status"] == "killed"
+
+
+def test_transcribe_endpoint_strips_mime_and_handles_none(monkeypatch):
+    import requests as req_mod
+    import server as server_mod
+
+    paths = set()
+    for r in server_mod.app.routes:
+        if getattr(r, "path", ""):
+            paths.add(r.path)
+    assert "/api/transcribe" in paths
+
+    captured = {}
+
+    class FakeResp:
+        def __init__(self, text):
+            self.status_code = 200
+            self._text = text
+
+        def json(self):
+            return {"candidates": [{"content": {"parts": [{"text": self._text}]}}]}
+
+    monkeypatch.setenv("GEMINI_API_KEY", "unit-test-key")
+    monkeypatch.setattr(server_mod.engine.settings, "llm_config", lambda p: type("C", (), {"api_key": "unit-test-key"})())
+
+    def fake_post(url, params=None, json=None, timeout=None):
+        captured["json"] = json
+        return FakeResp("Hello jasmine")
+
+    monkeypatch.setattr(req_mod, "post", fake_post)
+    out = server_mod._run_transcribe_sync(
+        server_mod.TranscribeRequest(audio_b64="A" * 64, mime_type="audio/webm;codecs=opus")
+    )
+    assert out == {"text": "Hello jasmine"}
+    assert captured["json"]["contents"][0]["parts"][0]["inlineData"]["mimeType"] == "audio/webm"
+
+    monkeypatch.setattr(req_mod, "post", lambda *a, **kw: FakeResp("NONE"))
+    out2 = server_mod._run_transcribe_sync(
+        server_mod.TranscribeRequest(audio_b64="A" * 64, mime_type="audio/wav")
+    )
+    assert out2 == {"text": ""}

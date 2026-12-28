@@ -118,9 +118,13 @@ class ToolCall:
     name: str
     arguments: dict = field(default_factory=dict)
     error: str = ""
+    extra_content: Optional[dict] = None
 
     def as_dict(self) -> dict:
-        return {"id": self.id, "name": self.name, "arguments": self.arguments}
+        out = {"id": self.id, "name": self.name, "arguments": self.arguments}
+        if self.extra_content:
+            out["extra_content"] = self.extra_content
+        return out
 
 
 @dataclass(frozen=True)
@@ -232,7 +236,7 @@ def _tool_turns(messages: List[dict]):
             add(role, ("text", content))
         for tc in (m.get("tool_calls") or []) if role == "assistant" else []:
             add("assistant", ("tool_use", str(tc.get("id") or ""), str(tc.get("name") or ""),
-                              dict(tc.get("arguments") or {})))
+                              dict(tc.get("arguments") or {}), tc.get("extra_content")))
     if not turns:
         turns, system = [{"role": "user", "parts": [("text", system or "Hello.")]}], ""
     elif turns[0]["role"] != "user":
@@ -265,9 +269,15 @@ def _openai_turns(turns: List[dict]) -> List[dict]:
     for t in turns:
         texts = "\n\n".join(p[1] for p in t["parts"] if p[0] == "text")
         if t["role"] == "assistant":
-            calls = [{"id": p[1], "type": "function",
-                      "function": {"name": p[2], "arguments": json.dumps(p[3], ensure_ascii=False)}}
-                     for p in t["parts"] if p[0] == "tool_use"]
+            calls = []
+            for p in t["parts"]:
+                if p[0] != "tool_use":
+                    continue
+                call = {"id": p[1], "type": "function",
+                        "function": {"name": p[2], "arguments": json.dumps(p[3], ensure_ascii=False)}}
+                if len(p) > 4 and p[4]:
+                    call["extra_content"] = p[4]
+                calls.append(call)
             msg = {"role": "assistant", "content": texts or None}
             if calls:
                 msg["tool_calls"] = calls
@@ -607,10 +617,12 @@ def _stream_events(cfg: LLMConfig, messages: List[dict], tools: Optional[List[di
                     key = tc.get("index")
                     if key is None:
                         key = tc.get("id") or len(calls)
-                    slot = calls.setdefault(key, {"id": "", "name": "", "args": ""})
+                    slot = calls.setdefault(key, {"id": "", "name": "", "args": "", "extra_content": None})
                     fn = tc.get("function") or {}
                     slot["id"] = slot["id"] or tc.get("id") or ""
                     slot["name"] = slot["name"] or fn.get("name") or ""
+                    if tc.get("extra_content") and not slot["extra_content"]:
+                        slot["extra_content"] = tc["extra_content"]
                     args = fn.get("arguments")
                     if isinstance(args, dict):
                         slot["args"] = args
@@ -620,7 +632,7 @@ def _stream_events(cfg: LLMConfig, messages: List[dict], tools: Optional[List[di
         resp.close()
     for n, (_, c) in enumerate(calls.items()):
         args, err = _parse_arguments(c["args"])
-        yield ToolCall(c["id"] or f"call_{n}", c["name"], args, err)
+        yield ToolCall(c["id"] or f"call_{n}", c["name"], args, err, c["extra_content"])
 
 
 def stream_chat(cfg: LLMConfig, messages: List[dict], cancel=None, max_tokens: int = 1024) -> Iterator[str]:

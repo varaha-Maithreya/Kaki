@@ -50,7 +50,7 @@ class SentenceChunker:
 
         for m in _SENTENCE_END.finditer(self.buf):
             head = self.buf[:m.end(1)]
-            if _ABBREV.search(head):
+            if _ABBREV.search(head) or head.endswith(".."):
                 continue
             # Decimal like "3. 5" is not real; require the next char to exist (the \s+ guarantees it).
             self.buf = self.buf[m.end():]

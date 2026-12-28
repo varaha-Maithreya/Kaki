@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>jasmine — JARVIS Console</title>
+  <link rel="stylesheet" href="dashboard.css" />
+</head>
+<body>
+  <!-- Fullscreen live 3D Three.js canvas (2D holographic fallback if CDN unavailable) -->
+  <canvas id="jarvis-canvas"></canvas>
+  <div class="hud-vignette"></div>
+
+  <!-- Minimal floating center whisper (no card, no box) -->
+  <div class="center-whisper" id="center-whisper">
+    <div class="whisper-state" id="whisper-state">IDLE · STANDBY</div>
+    <div class="whisper-metrics" id="whisper-metrics">—</div>
+  </div>
+
+  <!-- Minimal top-left identity edge -->
+  <header class="hud-top-left">
+    <span id="live-dot" class="live-dot offline" title="Live telemetry stream"></span>
+    <span id="agent-name" class="agent-wordmark">jasmine</span>
+    <span id="chip-brain" class="hud-chip">—</span>
+    <span id="chip-voice" class="hud-chip">—</span>
+    <span id="chip-phone" class="hud-chip muted">—</span>
+    <a class="hud-pill" href="/">Orb</a>
+  </header>
+
+  <!-- Minimal top-right on-demand dock (drawers all start closed) -->
+  <nav class="hud-top-right">
+    <button id="dock-browser" class="hud-pill active-glow hidden" type="button">Browser</button>
+    <button id="dock-terms" class="hud-pill hidden" type="button">Terminals (0)</button>
+    <button class="hud-pill" data-drawer="drawer-engine" type="button">Engine</button>
+    <button class="hud-pill" data-drawer="drawer-chats" type="button">Chats</button>
+    <button class="hud-pill" data-drawer="drawer-log" type="button">Log</button>
+  </nav>
+
+  <!-- Translucent glass drawers (all hidden by default until tapped) -->
+  <aside id="drawer-engine" class="glass-drawer hidden">
+    <div class="drawer-head">
+      <span>Emotional Engine &amp; Live Telemetry</span>
+      <button class="icon-btn" data-close-drawer="drawer-engine" type="button">✕</button>
+    </div>
+    <div class="drawer-body">
+      <div class="sec">
+        <div class="sec-label">Simulated Body (Affect)</div>
+        <div class="bar-row"><span>Valence</span><div class="bipolar"><div id="bar-valence" class="fill"></div></div><span id="val-valence" class="mono">0.00</span></div>
+        <div class="bar-row"><span>Arousal</span><div class="bipolar"><div id="bar-arousal" class="fill warn"></div></div><span id="val-arousal" class="mono">0.00</span></div>
+        <div class="bar-row"><span>Anticipation</span><div class="uni"><div id="bar-anticipation" class="fill cyan"></div></div><span id="val-anticipation" class="mono">0.00</span></div>
+      </div>
+
+      <div class="sec">
+        <div class="sec-label">Active Emotions (Live Appraisal)</div>
+        <div id="emotions-grid" class="meters"></div>
+      </div>
+
+      <div class="sec">
+        <div class="sec-label">Homeostatic Drives</div>
+        <div id="drives-grid" class="meters"></div>
+      </div>
+
+      <div class="sec">
+        <div class="sec-label">Felt Urges</div>
+        <div id="urges-list" class="tags"></div>
+      </div>
+
+      <div class="sec">
+        <div class="sec-label">Purpose</div>
+        <p id="purpose-text" class="purpose">—</p>
+      </div>
+
+      <div class="sec">
+        <div class="sec-label">Real Resource Usage (ResourceMeter)</div>
+        <div class="kv-grid">
+          <div class="kv"><span class="k">Tokens today</span><span id="u-tok-today" class="v">—</span></div>
+          <div class="kv"><span class="k">USD today</span><span id="u-usd-today" class="v">—</span></div>
+          <div class="kv"><span class="k">In / Out</span><span id="u-inout" class="v">—</span></div>
+          <div class="kv"><span class="k">Calls today</span><span id="u-calls" class="v">—</span></div>
+          <div class="kv"><span class="k">7-day tokens</span><span id="u-tok-7d" class="v">—</span></div>
+          <div class="kv"><span class="k">7-day USD</span><span id="u-usd-7d" class="v">—</span></div>
+          <div class="kv"><span class="k">Pressure</span><span id="u-pressure" class="v">—</span></div>
+          <div class="kv"><span class="k">Memories</span><span id="u-mem" class="v">—</span></div>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <aside id="drawer-chats" class="glass-drawer hidden">
+    <div class="drawer-head">
+      <span>Conversations Today <small id="conv-date" class="muted"></small></span>
+      <button class="icon-btn" data-close-drawer="drawer-chats" type="button">✕</button>
+    </div>
+    <div id="conv-list" class="drawer-body scroll-col"></div>
+  </aside>
+
+  <aside id="drawer-log" class="glass-drawer hidden">
+    <div class="drawer-head">
+      <span>Live Activity &amp; Terminals</span>
+      <div class="head-mini">
+        <button id="btn-clear-feed" class="tiny-btn" type="button">Clear</button>
+        <button class="icon-btn" data-close-drawer="drawer-log" type="button">✕</button>
+      </div>
+    </div>
+    <div class="drawer-body scroll-col">
+      <div id="term-drawer-wrap" class="sec hidden">
+        <div class="sec-label">Shell Runs</div>
+        <div id="terminals-list" class="scroll-col compact"></div>
+      </div>
+      <div class="sec">
+        <div class="sec-label">Event Stream</div>
+        <div id="activity-feed" class="scroll-col"></div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Floating Live Browser Window (HIDDEN unless Kaki actually has a browser page open!) -->
+  <section id="browser-float" class="holo-window browser-win hidden">
+    <div class="win-head">
+      <div class="win-title">
+        <span class="led running"></span>
+        <span id="browser-url" class="win-url"></span>
+      </div>
+      <div class="win-actions">
+        <span id="browser-action" class="mini-badge"></span>
+        <button id="btn-browser-refresh" class="tiny-btn" type="button">Refresh</button>
+        <button id="btn-browser-min" class="tiny-btn" type="button" title="Hide window">_</button>
+        <button id="btn-browser-close" class="tiny-btn danger" type="button">Close</button>
+      </div>
+    </div>
+    <div class="browser-stage">
+      <img id="browser-frame" alt="Live browser viewport" />
+    </div>
+  </section>
+
+  <!-- Dynamic Popup Terminal Stack (EMPTY until Kaki launches a shell command) -->
+  <div id="popup-stack" class="popup-stack" aria-live="polite"></div>
+
+  <!-- Sleek bottom-center glass command bar -->
+  <form id="cmd-form" class="cmd-bar" autocomplete="off">
+    <button id="mic-btn" class="mic-btn" type="button" title="Click to speak (auto-stops on silence)" aria-label="Voice microphone">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"></path>
+        <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+        <line x1="12" y1="19" x2="12" y2="23"></line>
+        <line x1="8" y1="23" x2="16" y2="23"></line>
+      </svg>
+    </button>
+    <button id="stop-audio-btn" class="stop-audio-btn hidden" type="button" title="Stop speaking">Stop</button>
+    <input id="cmd-input" type="text" placeholder="Speak or command jasmine…" maxlength="1000" />
+    <label class="mute-pill">
+      <input type="checkbox" id="mute-audio" checked />
+      <span>Mute</span>
+    </label>
+    <button id="cmd-send" class="send-pill" type="submit">Send</button>
+  </form>
+  <div id="cmd-reply" class="cmd-reply hidden"></div>
+
+  <script src="https://unpkg.com/three@0.170.0/build/three.min.js"></script>
+  <script src="dashboard.js"></script>
+</body>
+</html>

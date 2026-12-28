@@ -2,12 +2,18 @@ const orb = document.getElementById('orb');
 const statusText = document.getElementById('status-text');
 const startBtn = document.getElementById('start-btn');
 const transcriptText = document.getElementById('transcript-text');
+const chatForm = document.getElementById('chat-form');
+const chatInput = document.getElementById('chat-input');
+
+const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 
 let isListening = false;
 let agentIsSpeaking = false;
 let currentAbortController = null;
 let silenceTimer = null;
+let restartTimer = null;
 let currentTranscript = "";
+let lastInterim = "";
 let lastSpeakTime = 0;
 
 // Stable per-tab conversation id so the server can keep history.
@@ -69,7 +75,14 @@ class PcmPlayer {
         setOrbState('speaking', 'Speaking...');
         src.onended = () => {
             this.sources.delete(src);
-            if (!this.isPlaying && !agentIsGenerating) setOrbState('listening', 'Listening...');
+            if (!this.isPlaying && !agentIsGenerating) {
+                if (isListening) {
+                    setOrbState('listening', 'Listening...');
+                    if (isMobile) scheduleRecognitionRestart();
+                } else {
+                    setOrbState('idle', 'Tap mic or type below');
+                }
+            }
         };
     }
 
@@ -147,13 +160,46 @@ function checkVolumeLoop() {
 // --- Speech Recognition ---
 const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 let recognition = null;
+let recognitionActive = false;
+
+function stopListeningUI(message) {
+    isListening = false;
+    if (restartTimer) {
+        clearTimeout(restartTimer);
+        restartTimer = null;
+    }
+    if (silenceTimer) {
+        clearTimeout(silenceTimer);
+        silenceTimer = null;
+    }
+    startBtn.classList.remove('active');
+    setOrbState('idle', message || 'Tap mic or type below');
+}
+
+function scheduleRecognitionRestart(delayMs = 250) {
+    if (!recognition || !isListening || recognitionActive) return;
+    if (isMobile && (agentIsGenerating || audioQueue.isPlaying)) return;
+    if (restartTimer) clearTimeout(restartTimer);
+    restartTimer = setTimeout(() => {
+        restartTimer = null;
+        if (!isListening || recognitionActive) return;
+        if (isMobile && (agentIsGenerating || audioQueue.isPlaying)) return;
+        try {
+            recognition.start();
+        } catch (e) {
+            console.warn("SpeechRecognition restart skipped:", e);
+        }
+    }, delayMs);
+}
+
 if (SpeechRecognition) {
     recognition = new SpeechRecognition();
-    recognition.continuous = true;
+    recognition.continuous = !isMobile;
     recognition.interimResults = true;
     recognition.lang = 'en-US';
 
     recognition.onstart = () => {
+        recognitionActive = true;
         isListening = true;
         startBtn.classList.add('active');
         if (!agentIsGenerating && !audioQueue.isPlaying) setOrbState('listening', 'Listening...');
@@ -171,24 +217,26 @@ if (SpeechRecognition) {
             }
         }
 
-        const textToShow = (currentTranscript + " " + final + " " + interim).trim();
+        if (final) {
+            currentTranscript += " " + final;
+        }
+        lastInterim = interim;
+
+        const textToShow = (currentTranscript + " " + interim).trim();
         if (textToShow) {
             showTranscript(textToShow);
-            
-            if (final) {
-                currentTranscript += " " + final;
-            }
-            
+
             // Clear previous silence timer
             if (silenceTimer) clearTimeout(silenceTimer);
-            
+
             // Trigger pipeline after 1.5s of absolute silence, even if the browser hasn't fired isFinal
             if (!agentIsGenerating && !audioQueue.isPlaying) {
                 silenceTimer = setTimeout(() => {
-                    const finalPayload = currentTranscript + " " + interim;
-                    if (finalPayload.trim()) {
-                        triggerPipeline(finalPayload.trim());
+                    const finalPayload = (currentTranscript + " " + lastInterim).trim();
+                    if (finalPayload) {
                         currentTranscript = ""; // reset for next turn
+                        lastInterim = "";
+                        triggerPipeline(finalPayload);
                     }
                 }, 1500);
             }
@@ -197,26 +245,79 @@ if (SpeechRecognition) {
 
     recognition.onerror = (event) => {
         console.error("Speech recognition error", event.error);
+        const err = event.error;
+        if (err === 'not-allowed' || err === 'service-not-allowed') {
+            stopListeningUI('Mic permission denied — allow mic or type below');
+        } else if (err === 'audio-capture') {
+            stopListeningUI('Microphone unavailable — type below instead');
+        } else if (err === 'network') {
+            setOrbState('idle', 'Speech recognition network error — try typing below');
+        } else if (err !== 'no-speech' && err !== 'aborted') {
+            setOrbState('idle', `Mic error (${err}) — try typing below`);
+        }
     };
 
     recognition.onend = () => {
-        // Auto-restart if we intended to keep listening
-        if (isListening) recognition.start();
+        recognitionActive = false;
+        const pending = (currentTranscript + " " + lastInterim).trim();
+        if (pending && !agentIsGenerating && !audioQueue.isPlaying) {
+            if (silenceTimer) {
+                clearTimeout(silenceTimer);
+                silenceTimer = null;
+            }
+            currentTranscript = "";
+            lastInterim = "";
+            triggerPipeline(pending);
+        }
+        if (isListening) {
+            if (isMobile && (agentIsGenerating || audioQueue.isPlaying)) {
+                return; // will restart once reply finishes playing
+            }
+            scheduleRecognitionRestart(250);
+        }
     };
 }
 
 startBtn.addEventListener('click', () => {
-    if (!audioContext) initVAD(); // Need user gesture
-    
+    audioQueue.unlock(); // must run from a user gesture
+
+    if (!isMobile && !audioContext) initVAD();
+
+    if (!recognition) {
+        setOrbState('idle', "Voice input isn't supported in this browser — type below");
+        if (chatInput) chatInput.focus();
+        return;
+    }
+
     if (isListening) {
-        isListening = false;
-        recognition.stop();
-        startBtn.classList.remove('active');
-        setOrbState('idle', 'Click below to start');
+        stopListeningUI('Tap mic or type below');
+        try {
+            recognition.stop();
+        } catch (e) {}
     } else {
-        recognition.start();
+        isListening = true;
+        startBtn.classList.add('active');
+        setOrbState('listening', 'Listening...');
+        try {
+            recognition.start();
+        } catch (e) {
+            console.warn("SpeechRecognition start failed:", e);
+            scheduleRecognitionRestart(250);
+        }
     }
 });
+
+if (chatForm && chatInput) {
+    chatForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        audioQueue.unlock();
+        const text = chatInput.value.trim();
+        if (!text) return;
+        chatInput.value = '';
+        showTranscript(text);
+        triggerPipeline(text);
+    });
+}
 
 function setOrbState(state, text) {
     orb.className = `orb ${state}`;
@@ -251,11 +352,12 @@ async function triggerPipeline(text) {
     agentIsGenerating = true;
     audioQueue.underruns = 0;
     if (!audioQueue.isPlaying) audioQueue.nextTime = 0;
-    
+
     setOrbState('thinking', 'Thinking...');
-    
+
     currentAbortController = new AbortController();
     const signal = currentAbortController.signal;
+    let sawError = false;
 
     try {
         const response = await fetch('/api/stream_chat', {
@@ -265,8 +367,15 @@ async function triggerPipeline(text) {
             signal: signal
         });
 
-        if (!response.ok) throw new Error("Server error");
-        
+        if (!response.ok) {
+            let msg = `Server error (${response.status})`;
+            try {
+                const errBody = await response.json();
+                if (errBody && errBody.detail) msg = String(errBody.detail);
+            } catch (e) {}
+            throw new Error(msg);
+        }
+
         // Read SSE stream. Events are separated by a blank line and may be split across reads.
         const reader = response.body.getReader();
         const decoder = new TextDecoder("utf-8");
@@ -296,7 +405,11 @@ async function triggerPipeline(text) {
                 } else if (ev.type === 'text') {
                     showTranscript(ev.text);
                 } else if (ev.type === 'error') {
-                    console.error("Server error:", ev.message);
+                    sawError = true;
+                    const msg = ev.message || 'Generation failed';
+                    console.error("Server error:", msg);
+                    setOrbState('idle', msg);
+                    showTranscript(msg);
                     finished = true;
                 } else if (ev.type === 'done') {
                     finished = true;
@@ -305,7 +418,14 @@ async function triggerPipeline(text) {
         }
 
         agentIsGenerating = false;
-        if (!audioQueue.isPlaying) setOrbState('listening', 'Listening...');
+        if (!sawError && !audioQueue.isPlaying) {
+            if (isListening) {
+                setOrbState('listening', 'Listening...');
+                if (isMobile) scheduleRecognitionRestart();
+            } else {
+                setOrbState('idle', 'Tap mic or type below');
+            }
+        }
 
     } catch (err) {
         if (err.name === 'AbortError') {
@@ -313,7 +433,9 @@ async function triggerPipeline(text) {
         } else {
             console.error(err);
             agentIsGenerating = false;
-            setOrbState('listening', 'Listening...');
+            const msg = err && err.message ? err.message : 'Request failed';
+            setOrbState('idle', msg);
+            showTranscript(msg);
         }
     }
 }

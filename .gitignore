@@ -74,3 +74,10 @@ desktop.ini
 # repo's history. Wire it in as a submodule (see .gitmodules) if you want it tracked here.
 /enterprise/crm/agent/
 
+# Android build outputs
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.apk
+

@@ -29,6 +29,13 @@ def test_runaway_sentence_is_capped():
     assert all(len(c.split()) <= 20 for c in out) and sum(len(c.split()) for c in out) == 100
 
 
+def test_does_not_split_on_ellipsis():
+    assert feed(["I... honestly didn't see that coming. Really!"]) == [
+        "I... honestly didn't see that coming.",
+        "Really!",
+    ]
+
+
 if __name__ == "__main__":
     for n, f in list(globals().items()):
         if n.startswith("test_"): f(); print("ok", n)

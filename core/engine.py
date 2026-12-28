@@ -146,9 +146,23 @@ class Engine:
         def save_people():
             self.people.close()
 
+        def close_browser():
+            try:
+                from tools.browser import laptop_browser
+                laptop_browser.close()
+            except Exception:
+                pass
+
+        def save_emotion():
+            if self._body is not None:
+                self._body.save_state(force=True)
+            if self._mind is not None:
+                self._mind.save_state()
+
         return unconditional_shutdown([("scheduler", stop_scheduler), ("memory", save_memory),
-                                       ("people", save_people),
-                                       ("inner life", save_inner), ("mcp", close_mcp), ("metering", stop_metering)])
+                                       ("emotion", save_emotion), ("people", save_people),
+                                       ("browser", close_browser), ("inner life", save_inner),
+                                       ("mcp", close_mcp), ("metering", stop_metering)])
 
     # ------------------------------------------------------------------ settings
     def apply(self, patch: dict) -> dict:
@@ -184,7 +198,7 @@ class Engine:
             if not pid:
                 raise LLMError("Choose a brain for Kaki.", "Open Settings > Brain and pick a provider.")
             brain = build_brain(self.settings, self._system_prompt, toolbox=self.toolbox, memory=self.memory_hook,
-                                inner=self.inner_life, people=self.people)
+                                inner=self.inner_life, people=self.people, emotion=self.emotion_block)
         except LLMError as e:
             err = (str(e), e.hint)
         except RuntimeError as e:
@@ -250,6 +264,24 @@ class Engine:
         except Exception as e:
             print(f"[Engine] tools failed to load: {e!r}")
             registry, mcp = ToolRegistry(), None
+        try:
+            from tools.phone import make_tools as make_phone_tools, phone_bridge
+            for _pt in make_phone_tools(phone_bridge):
+                registry.register(_pt)
+        except Exception as e:
+            print(f"[Engine] phone tools failed to register: {e!r}")
+        try:
+            from tools.laptop import make_tools as make_laptop_tools
+            for _lt in make_laptop_tools():
+                registry.register(_lt)
+        except Exception as e:
+            print(f"[Engine] laptop tools failed to register: {e!r}")
+        try:
+            from tools.browser import make_tools as make_browser_tools
+            for _bt in make_browser_tools():
+                registry.register(_bt)
+        except Exception as e:
+            print(f"[Engine] browser tools failed to register: {e!r}")
         self.approvals.auto_approve = list(cfg.get("auto_approve") or [])
         registry.listeners.append(self._on_tool_result)      # tool outcomes feed Kaki's competence
         with self._lock:
@@ -370,14 +402,28 @@ class Engine:
                 from emotion.emotional_mind import EmotionalMind, Personality
                 from emotion.simulated_body import SimulatedBody
                 self._body = SimulatedBody()
-                self._mind = EmotionalMind(self._body, Personality())
+                self._mind = EmotionalMind(self._body, Personality(), state_file="data/mind_state.json")
             body = self._body
         return body.get_affect()
 
+    def emotion_block(self) -> str:
+        """Live emotional state formatted for LLMBrain's system prompt."""
+        self._affect()
+        with self._lock:
+            mind = self._mind
+        if mind is None:
+            return ""
+        try:
+            from emotion.emotional_mind import EmotionPromptFormatter
+            return EmotionPromptFormatter(mind).generate_system_injection()
+        except Exception as e:
+            print(f"[Engine] emotion prompt block failed: {e!r}")
+            return ""
+
     def _appraise(self, text: str):
         """Opt-in (KAKI_PLASTIC_APPRAISE=1) appraisal for the web brain: one helper-LLM call per turn,
-        off the reply path, which also moves the simulated body like the console agent does."""
-        helper = self.affordable_helper()               # optional work: waits while over budget
+        off the reply path, which also moves the simulated body & persists live emotions."""
+        helper = self.helper_llm()
         if helper is None:
             return None
         from emotion.appraisal_engine import AppraisalEngine
@@ -385,6 +431,20 @@ class Engine:
         emotions, _ = AppraisalEngine(helper).evaluate_input(text)
         self._affect()                                    # makes sure body and mind exist
         self._mind.recall_memory(Stimulus(emotions))
+        try:
+            self._body.save_state(force=True)
+            self._mind.save_state()
+        except Exception:
+            pass
+        try:
+            from core.telemetry import telemetry
+            telemetry.emit(
+                "emotion_update",
+                emotions={k: round(float(v), 3) for k, v in self._mind.get_active_emotions().items()},
+                affect={k: round(float(v), 3) for k, v in self._body.get_affect().items()},
+            )
+        except Exception:
+            pass
         return emotions
 
     def mark_activity(self):

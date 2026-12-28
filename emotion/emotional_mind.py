@@ -1,3 +1,5 @@
+import json
+import os
 import time
 
 def emotional_forces(emotions: dict):
@@ -43,9 +45,10 @@ class Stimulus:
         self.emotion_weights = emotion_weights
 
 class EmotionalMind:
-    def __init__(self, simulated_body, personality):
+    def __init__(self, simulated_body, personality, state_file=None):
         self.body = simulated_body
         self.personality = personality
+        self.state_file = state_file
         self.last_update = time.time()
         
         # Base retention rates before personality bias
@@ -59,6 +62,41 @@ class EmotionalMind:
         }
         
         self.emotions = self._apply_personality_to_decay(base_emotions)
+        self.load_state()
+
+    def load_state(self):
+        if self.state_file and os.path.isfile(self.state_file):
+            try:
+                with open(self.state_file, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                levels = data.get("levels") or {}
+                for k, v in levels.items():
+                    if k in self.emotions:
+                        try:
+                            self.emotions[k]["level"] = min(1.0, max(0.0, float(v)))
+                        except (TypeError, ValueError):
+                            pass
+                if data.get("last_update") is not None:
+                    self.last_update = float(data["last_update"])
+            except Exception:
+                pass
+        self._decay_emotions()
+
+    def save_state(self):
+        if not self.state_file:
+            return
+        try:
+            os.makedirs(os.path.dirname(self.state_file) or ".", exist_ok=True)
+            tmp = self.state_file + ".tmp"
+            payload = {
+                "levels": {k: float(v["level"]) for k, v in self.emotions.items()},
+                "last_update": self.last_update,
+            }
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(payload, f)
+            os.replace(tmp, self.state_file)
+        except Exception as e:
+            print(f"[EmotionalMind] save failed: {e}")
 
     def _apply_personality_to_decay(self, emotions):
         """Permanently modifies how long emotions linger based on traits."""
@@ -116,6 +154,7 @@ class EmotionalMind:
                 self.emotions[emotion]["level"] = min(1.0, current + biased_intensity)
                 
         self._map_emotions_to_physiology(memory.emotion_weights)
+        self.save_state()
 
     def _map_emotions_to_physiology(self, triggered_emotions: dict):
         """Translates complex psychological states into raw bodily impact."""

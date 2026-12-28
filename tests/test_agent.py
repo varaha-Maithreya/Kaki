@@ -64,6 +64,16 @@ def test_stream_stops_offering_tools_after_max_rounds(monkeypatch):
     assert seen[2]["tools"] is None
 
 
+def test_stream_yields_fallback_when_final_round_empty(monkeypatch):
+    loop = [ToolCall("c", "get_temp", {})]
+    seen = scripted(monkeypatch, loop, loop, [])
+    out = "".join(stream_with_tools(CFG, [{"role": "user", "content": "x"}], registry(), max_rounds=2))
+    assert seen[2]["tools"] is None
+    assert "step limit" in seen[2]["messages"][-1]["content"].lower()
+    assert out.strip()
+    assert "step limit" in out.lower()
+
+
 def test_stream_falls_back_to_plain_chat(monkeypatch):
     scripted(monkeypatch, "unsupported")
     monkeypatch.setattr(agent_mod, "stream_chat", lambda cfg, messages, cancel=None: iter(["just ", "chatting"]))

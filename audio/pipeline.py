@@ -118,6 +118,12 @@ class CSMPipeline:
             DONE = object()
 
             def produce():
+                from core.agent import tool_status_cb
+                token = tool_status_cb.set(
+                    lambda msg: loop.call_soon_threadsafe(
+                        sentences.put_nowait, {"type": "status", "text": msg}
+                    )
+                )
                 try:
                     for sentence in self.brain.sentences(user_text, session_id, cancel):
                         if cancel.is_set():
@@ -126,19 +132,31 @@ class CSMPipeline:
                 except Exception as e:  # surface to consumer
                     loop.call_soon_threadsafe(sentences.put_nowait, e)
                 finally:
+                    tool_status_cb.reset(token)
                     loop.call_soon_threadsafe(sentences.put_nowait, DONE)
 
             producer = loop.run_in_executor(None, produce)
             spoken = []
+            pending_item = None
+            stream_done = False
             try:
                 while True:
-                    item = await sentences.get()
+                    if pending_item is not None:
+                        item = pending_item
+                        pending_item = None
+                    elif stream_done:
+                        break
+                    else:
+                        item = await sentences.get()
                     if item is DONE:
                         break
                     if isinstance(item, Exception):
                         raise item
                     if cancel.is_set():
                         break
+                    if isinstance(item, dict) and item.get("type") == "status":
+                        yield item
+                        continue
 
                     shown = strip_tags(item)
                     if shown:
@@ -162,7 +180,60 @@ class CSMPipeline:
                     force_longform = bool(_LONG_TAG_RE.match(item))
                     item_for_tts = _LONG_TAG_RE.sub("", item, count=1) if force_longform else item
 
-                    for kind, value in parse_delivery(item_for_tts):
+                    # Gemini TTS handles full replies smoothly in one HTTP stream; coalesce
+                    # short follow-up sentences into one call to eliminate ~1.2s per-sentence gaps.
+                    is_gemini_tts = (not force_longform) and getattr(self.tts, "engine", "") == "gemini"
+                    if is_gemini_tts and shown:
+                        batch_texts = [shown]
+                        batch_words = len(shown.split())
+                        deadline = loop.time() + 0.35
+                        while batch_words < 45 and not cancel.is_set():
+                            next_item = None
+                            try:
+                                next_item = sentences.get_nowait()
+                            except asyncio.QueueEmpty:
+                                if batch_words >= 18:
+                                    break
+                                remaining = deadline - loop.time()
+                                if remaining <= 0:
+                                    break
+                                try:
+                                    next_item = await asyncio.wait_for(sentences.get(), timeout=remaining)
+                                except asyncio.TimeoutError:
+                                    break
+                            if next_item is DONE:
+                                stream_done = True
+                                break
+                            if isinstance(next_item, Exception):
+                                pending_item = next_item
+                                break
+                            if isinstance(next_item, dict) and next_item.get("type") == "status":
+                                yield next_item
+                                continue
+                            if _LONG_TAG_RE.match(next_item):
+                                pending_item = next_item
+                                break
+                            next_shown = strip_tags(next_item)
+                            if next_shown:
+                                next_words = len(next_shown.split())
+                                if batch_words + next_words > 45:
+                                    pending_item = next_item
+                                    break
+                                yield {"type": "text", "text": next_shown}
+                                batch_texts.append(next_shown)
+                                batch_words += next_words
+                        spoken.extend(batch_texts)
+                        segments = [("speak", " ".join(batch_texts))]
+                        already_recorded = True
+                    else:
+                        segments = (
+                            [("speak", shown)]
+                            if (is_gemini_tts and shown)
+                            else parse_delivery(item_for_tts)
+                        )
+                        already_recorded = False
+
+                    for kind, value in segments:
                         if kind in ("silence", "file"):
                             secs = value if kind == "silence" else 0.4
                             yield {"type": "audio", "sample_rate": SAMPLE_RATE,
@@ -187,7 +258,8 @@ class CSMPipeline:
                             break
                     if cancel.is_set():
                         break
-                    spoken.append(shown)
+                    if not already_recorded:
+                        spoken.append(shown)
             finally:
                 cancel.set()  # stops the brain producer if we exited early
                 await producer

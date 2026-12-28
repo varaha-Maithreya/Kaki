@@ -5,9 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Kaki - Real-Time AI</title>
     <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="settings.css">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600&display=swap" rel="stylesheet">
 </head>
 <body>
+    <a href="/dashboard.html" class="mc-link" title="Open Live Mission Control Dashboard">Mission Control</a>
     <div class="container">
         <!-- Center Orb -->
         <div class="orb-container">
@@ -15,7 +17,12 @@
             <p id="status-text" class="status-text">Click below to start</p>
         </div>
 
-        <!-- Start Button -->
+        <!-- Floating Transcript -->
+        <div id="transcript-overlay" class="transcript-overlay">
+            <p id="transcript-text"></p>
+        </div>
+
+        <!-- Start Button & Text Fallback -->
         <div class="controls">
             <button id="start-btn" class="start-btn" title="Start Listening">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -25,18 +32,18 @@
                     <line x1="8" y1="23" x2="16" y2="23"></line>
                 </svg>
             </button>
+            <form id="chat-form" class="chat-form" autocomplete="off">
+                <input id="chat-input" class="chat-input" type="text" placeholder="Or type a message..." maxlength="1000">
+                <button id="send-btn" class="send-btn" type="submit" title="Send">Send</button>
+            </form>
         </div>
 
         <!-- Actions waiting for approval, and reminders (ui/tools.js) -->
         <div id="approvals" class="approvals" aria-live="polite"></div>
         <div id="notice" class="notice" role="status"></div>
-
-        <!-- Floating Transcript -->
-        <div id="transcript-overlay" class="transcript-overlay">
-            <p id="transcript-text"></p>
-        </div>
     </div>
     <script src="app.js"></script>
     <script src="tools.js"></script>
+    <script src="settings.js"></script>
 </body>
 </html>

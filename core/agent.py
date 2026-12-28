@@ -10,6 +10,7 @@ Models without native tool calling still work: respond()/decide() fall back to a
 JSON object naming the tool, and stream_with_tools() falls back to plain chat.
 """
 
+import contextvars
 import json
 import re
 from dataclasses import dataclass, field
@@ -18,7 +19,40 @@ from typing import Callable, Iterator, List, Optional
 
 from core.llm import ChatLLM, LLMConfig, ToolCall, ToolsUnsupported, stream_chat, stream_events, supports_tools
 
-MAX_ROUNDS = 3            # tool round-trips per turn before the model must answer in words
+tool_status_cb: "contextvars.ContextVar[Optional[Callable[[str], None]]]" = contextvars.ContextVar(
+    "kaki_tool_status_cb", default=None
+)
+
+
+def _friendly_tool_status(name: str, args: dict) -> str:
+    args = args or {}
+    if name == "phone_open_app":
+        return f"Opening {args.get('app_name') or 'app'}..."
+    if name == "phone_read_screen":
+        return "Reading screen..."
+    if name == "phone_tap":
+        return "Tapping screen..."
+    if name == "phone_type":
+        return "Typing on phone..."
+    if name == "phone_swipe":
+        return "Scrolling screen..."
+    if name == "phone_list_apps":
+        return "Checking installed apps..."
+    if name == "phone_nav":
+        return "Navigating phone..."
+    if name == "laptop_shell":
+        return "Running on laptop..."
+    if name == "browser_ocr":
+        return "Reading page visually (OCR)..."
+    if name in ("browser_open", "browser_read", "browser_click", "browser_type", "browser_scroll", "browser_back"):
+        return "Using laptop browser..."
+    if name == "run_python_task":
+        return "Running Python skill..."
+    if name.startswith("skill_") or name.startswith("skills_"):
+        return "Using saved skill..."
+    return f"Using {name}..."
+
+MAX_ROUNDS = 12            # tool round-trips per turn before the model must answer in words
 
 TOOL_GUIDE_RULES = """You can act in the real world through tools (smart home, MQTT devices, robots, calendar, reminders and
 any skills the person installed).
@@ -94,15 +128,28 @@ def stream_with_tools(cfg: LLMConfig, messages: List[dict], registry, gate=None,
         yield from stream_chat(cfg, messages, cancel=cancel)
         return
     msgs = with_tool_guide(messages)
+    any_text = False
     for round_no in range(max_rounds + 1):
         specs = registry.specs() if round_no < max_rounds else None   # last round: words only
+        call_msgs = (
+            msgs + [{
+                "role": "user",
+                "content": (
+                    "You reached the tool step limit for this turn. Reply concisely in plain words "
+                    "with what you completed and where you stopped."
+                ),
+            }]
+            if round_no == max_rounds
+            else msgs
+        )
         text, calls = [], []
         try:
-            for ev in stream_events(cfg, msgs, tools=specs, cancel=cancel):
+            for ev in stream_events(cfg, call_msgs, tools=specs, cancel=cancel):
                 if isinstance(ev, ToolCall):
                     calls.append(ev)
                 else:
                     text.append(ev)
+                    any_text = True
                     yield ev
         except ToolsUnsupported:
             if text:
@@ -110,12 +157,45 @@ def stream_with_tools(cfg: LLMConfig, messages: List[dict], registry, gate=None,
             yield from stream_chat(cfg, messages, cancel=cancel)
             return
         if not calls or (cancel is not None and cancel.is_set()):
+            if not calls and round_no == max_rounds and not text and not any_text:
+                yield "I reached my step limit before finishing — ask me to continue and I'll pick up from here."
             return
         if text and not text[-1].endswith((" ", "\n")):
             yield " "
         results = []
+        cb = tool_status_cb.get()
         for c in calls:
+            if cb is not None:
+                try:
+                    cb(_friendly_tool_status(c.name, c.arguments))
+                except Exception:
+                    pass
+            try:
+                from core.telemetry import telemetry
+                telemetry.emit(
+                    "tool_start",
+                    tool=c.name,
+                    label=_friendly_tool_status(c.name, c.arguments),
+                    args=telemetry.sanitize_tool_args(c.name, c.arguments),
+                )
+            except Exception:
+                pass
+            import time as _time
+            _t0 = _time.monotonic()
             r = registry.execute(c, gate)
+            _dur_ms = int((_time.monotonic() - _t0) * 1000)
+            try:
+                from core.telemetry import telemetry
+                telemetry.emit(
+                    "tool_end",
+                    tool=c.name,
+                    ok=bool(r.ok),
+                    pending=bool(r.pending_id),
+                    duration_ms=_dur_ms,
+                    summary="[REDACTED]" if c.name == "workspace_secret_get" else (r.content or "")[:220],
+                )
+            except Exception:
+                pass
             results.append(r)
             print(f"[Tools] {c.name} -> {'ok' if r.ok else ('pending' if r.pending_id else 'failed')}")
             if on_result:

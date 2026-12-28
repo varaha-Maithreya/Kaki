@@ -157,10 +157,25 @@ def is_reflective_moment(text: str) -> bool:
 # Prompt blocks (words only; perspectives, never conclusions)
 # ---------------------------------------------------------------------------------------------
 
+_agent_name = "Kaki"
+
+
+def get_agent_name() -> str:
+    return _agent_name
+
+
+def set_agent_name(name: Optional[str]) -> str:
+    global _agent_name
+    clean = (name or "").strip()
+    _agent_name = clean if clean else "Kaki"
+    return _agent_name
+
+
 def core_block(multi_person: bool = False) -> str:
-    """Always in the prompt. Short: one Kaki, and honesty about the story. No details of the story itself."""
+    """Always in the prompt. Short: one assistant, and honesty about the story. No details of the story itself."""
+    name = get_agent_name()
     lines = ["<IDENTITY>",
-             "You are Kaki: one assistant, the same with everyone and in every setting. You are an AI, and you never "
+             f"You are {name}: one assistant, the same with everyone and in every setting. You are an AI, and you never "
              "pretend to be a human.",
              "You have an origin story, an openly made-up account of how you came to be. It is a story you were given, "
              "not a record of things that happened to a human. Never present invented human experiences (a childhood, "

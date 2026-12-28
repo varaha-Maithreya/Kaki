@@ -408,14 +408,105 @@ GOOGLE_TTS_ENGINES = ("auto", "gtts", "cloud", "gemini")
 DEFAULT_GOOGLE_CLOUD_VOICE = "en-US-Neural2-F"
 DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-lite-tts"
 DEFAULT_GEMINI_TTS_VOICE = "Kore"
+GEMINI_TTS_FALLBACK_MODELS = ("gemini-3.8-flash-tts", "gemini-3.1-flash-tts-preview")
 GOOGLE_CLOUD_TTS_URL = "https://texttospeech.googleapis.com/v1/text:synthesize"
 GEMINI_INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
+SARVAM_TTS_URL = "https://api.sarvam.ai/text-to-speech"
+DEFAULT_SARVAM_MODEL = "bulbul:v3"
+DEFAULT_SARVAM_SPEAKER = "priya"
 _PCM_CHUNK_BYTES = (SAMPLE_RATE * 2 * 3) // 10  # 14400 bytes (~0.3 s of 24 kHz int16 mono PCM)
 _LANG_CODES = {
     "en": "en-US", "hi": "hi-IN", "te": "te-IN", "es": "es-ES",
     "fr": "fr-FR", "de": "de-DE", "ja": "ja-JP", "ko": "ko-KR", "pt": "pt-BR",
 }
 _VOICE_LANG_RE = re.compile(r"^([A-Za-z]{2,3}-[A-Za-z]{2})-")
+
+
+def _detect_indic_lang(text: str) -> str:
+    """Return 'te-IN' for Telugu script, 'hi-IN' for Devanagari, else ''."""
+    for ch in text or "":
+        code = ord(ch)
+        if 0x0C00 <= code <= 0x0C7F:
+            return "te-IN"
+        if 0x0900 <= code <= 0x097F:
+            return "hi-IN"
+    return ""
+
+
+def _resolve_sarvam_key() -> str:
+    """Look up SARVAM_API_KEY from env first, then ~/AgentWorkspace/secrets.json (no restart needed)."""
+    key = (get_env("SARVAM_API_KEY") or "").strip()
+    if key:
+        return key
+    try:
+        from tools.laptop import default_workspace_dir
+        secrets_path = os.path.join(default_workspace_dir(), "secrets.json")
+        if os.path.isfile(secrets_path):
+            with open(secrets_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return str(data.get("SARVAM_API_KEY") or "").strip()
+    except Exception:
+        pass
+    return ""
+
+
+class SarvamTTS:
+    """Sarvam AI Bulbul TTS backend (Indic-native, strong Telugu/Tenglish prosody)."""
+
+    kind = "sarvam"
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "",
+        speaker: str = "",
+        http: Optional[requests.Session] = None,
+    ):
+        self.api_key = (api_key or "").strip()
+        if not self.api_key:
+            raise TTSError("Sarvam TTS needs SARVAM_API_KEY.")
+        self.model = (model or get_env("SARVAM_TTS_MODEL") or DEFAULT_SARVAM_MODEL).strip()
+        self.speaker = (speaker or get_env("SARVAM_TTS_SPEAKER") or DEFAULT_SARVAM_SPEAKER).strip()
+        self.http = http or requests.Session()
+        self._owns_http = http is None
+
+    def synthesize_stream(self, text: str, emit, cancel=None, lang_code: str = "te-IN"):
+        clean = (text or "").strip()
+        if not clean or (cancel is not None and cancel.is_set()):
+            return
+        body = {
+            "text": clean,
+            "target_language_code": lang_code or "te-IN",
+            "model": self.model,
+            "speaker": self.speaker,
+            "speech_sample_rate": SAMPLE_RATE,
+        }
+        headers = {
+            "api-subscription-key": self.api_key,
+            "Content-Type": "application/json",
+        }
+        try:
+            resp = self.http.post(SARVAM_TTS_URL, json=body, headers=headers, timeout=(6, 30))
+        except (requests.ConnectionError, requests.Timeout):
+            raise TTSError("Couldn't reach Sarvam AI TTS.") from None
+        if resp.status_code >= 400:
+            detail = (resp.text or "")[:200]
+            raise TTSError(f"Sarvam AI TTS error ({resp.status_code}): {detail}")
+        if cancel is not None and cancel.is_set():
+            return
+        try:
+            audios = resp.json().get("audios") or []
+        except ValueError:
+            raise TTSError("Sarvam AI TTS returned an unreadable response.") from None
+        if not audios or not audios[0]:
+            raise TTSError("Sarvam AI TTS returned empty audio.")
+        pcm = _wav_bytes_to_pcm24k(base64.b64decode(audios[0]))
+        _emit_pcm_chunks(pcm, emit, cancel)
+
+    def close(self):
+        if self._owns_http:
+            self.http.close()
 
 
 def _emit_pcm_chunks(pcm: bytes, emit, cancel=None):
@@ -602,6 +693,26 @@ class GoogleTTS:
             state["samples"] += len(pcm) // 2
             emit(pcm)
 
+        indic_lang = _detect_indic_lang(clean)
+        sarvam_key = _resolve_sarvam_key()
+        if sarvam_key and (indic_lang or (get_env("KAKI_SARVAM_ALL") or "").strip() == "1"):
+            try:
+                SarvamTTS(api_key=sarvam_key, http=self.http).synthesize_stream(
+                    clean, on_audio, cancel, lang_code=indic_lang or "en-IN"
+                )
+                dur = state["samples"] / SAMPLE_RATE
+                total = time.time() - t0
+                if dur:
+                    print(
+                        f"[Sarvam TTS/bulbul] '{clean[:40]}' first audio {state['first']:.2f}s, "
+                        f"{dur:.1f}s audio in {total:.2f}s (RTF {total / dur:.2f})"
+                    )
+                return
+            except Exception as exc:
+                print(f"[Sarvam TTS/bulbul] failed ({exc!r}), falling back to {self.engine}")
+                if cancel is not None and cancel.is_set():
+                    return
+
         if self.engine == "gtts":
             self._synth_gtts(clean, on_audio, cancel)
         elif self.engine == "cloud":
@@ -614,14 +725,15 @@ class GoogleTTS:
         if dur:
             print(f"[Google TTS/{self.engine}] '{clean[:40]}' first audio {state['first']:.2f}s, {dur:.1f}s audio in {total:.2f}s (RTF {total / dur:.2f})")
 
-    def _synth_gtts(self, text, emit, cancel):
+    def _synth_gtts(self, text, emit, cancel, lang_override: str = ""):
         import io
 
         try:
             from gtts import gTTS
 
+            lang = (lang_override or self.lang or "en").strip()
             buf = io.BytesIO()
-            gTTS(text=text, lang=self.lang or "en", tld=self.tld or "com").write_to_fp(buf)
+            gTTS(text=text, lang=lang, tld=self.tld or "com").write_to_fp(buf)
             if cancel is not None and cancel.is_set():
                 return
             pcm = _decode_audio_to_pcm24k(buf.getvalue())
@@ -673,39 +785,72 @@ class GoogleTTS:
     def _synth_gemini(self, text, emit, cancel):
         key = self.api_key or self.gemini_api_key
         voice_name = self.voice or DEFAULT_GEMINI_TTS_VOICE
-        body = {
-            "model": self.model,
-            "input": [{"type": "user_input", "content": [{"type": "text", "text": text}]}],
-            "response_format": {"type": "audio", "mime_type": "audio/l16", "sample_rate": SAMPLE_RATE},
-            "generation_config": {"speech_config": [{"voice": voice_name}]},
-            "stream": True,
-        }
         headers = {
             "x-goog-api-key": key,
             "Content-Type": "application/json",
             "Accept": "text/event-stream",
             "Accept-Encoding": "identity",
         }
-        try:
-            resp = self.http.post(GEMINI_INTERACTIONS_URL, json=body, headers=headers, stream=True, timeout=(6, 60))
-        except (requests.ConnectionError, requests.Timeout):
-            raise TTSError("Couldn't reach Gemini TTS.", "Check your internet connection and retry.") from None
-        try:
-            if resp.status_code >= 400:
-                detail = ""
-                try:
-                    err = resp.json().get("error") or {}
-                    detail = err.get("message", "") if isinstance(err, dict) else str(err)
-                except ValueError:
-                    detail = resp.text or ""
-                raise _google_http_error("Gemini TTS", resp.status_code, detail)
-            for ev in _sse_json_events(resp, cancel):
-                if ev.get("event_type") == "step.delta":
-                    delta = ev.get("delta") or {}
-                    if delta.get("type") == "audio" and delta.get("data"):
-                        _emit_pcm_chunks(base64.b64decode(delta["data"]), emit, cancel)
-        finally:
-            resp.close()
+        models = []
+        for m in (self.model, *GEMINI_TTS_FALLBACK_MODELS):
+            if m and m not in models:
+                models.append(m)
+
+        last_err = None
+        all_rate_limited = True
+        for model in models:
+            if cancel is not None and cancel.is_set():
+                return
+            body = {
+                "model": model,
+                "input": [{"type": "user_input", "content": [{"type": "text", "text": text}]}],
+                "response_format": {"type": "audio", "mime_type": "audio/l16", "sample_rate": SAMPLE_RATE},
+                "generation_config": {"speech_config": [{"voice": voice_name}]},
+                "stream": True,
+            }
+            try:
+                resp = self.http.post(
+                    GEMINI_INTERACTIONS_URL, json=body, headers=headers, stream=True, timeout=(6, 60)
+                )
+            except (requests.ConnectionError, requests.Timeout):
+                raise TTSError("Couldn't reach Gemini TTS.", "Check your internet connection and retry.") from None
+            try:
+                if resp.status_code == 429:
+                    detail = ""
+                    try:
+                        err = resp.json().get("error") or {}
+                        detail = err.get("message", "") if isinstance(err, dict) else str(err)
+                    except ValueError:
+                        detail = resp.text or ""
+                    last_err = _google_http_error("Gemini TTS", 429, detail)
+                    print(f"[Google TTS/gemini] {model} hit 429, falling back...")
+                    continue
+                if resp.status_code >= 400:
+                    all_rate_limited = False
+                    detail = ""
+                    try:
+                        err = resp.json().get("error") or {}
+                        detail = err.get("message", "") if isinstance(err, dict) else str(err)
+                    except ValueError:
+                        detail = resp.text or ""
+                    raise _google_http_error("Gemini TTS", resp.status_code, detail)
+                for ev in _sse_json_events(resp, cancel):
+                    if ev.get("event_type") == "step.delta":
+                        delta = ev.get("delta") or {}
+                        if delta.get("type") == "audio" and delta.get("data"):
+                            _emit_pcm_chunks(base64.b64decode(delta["data"]), emit, cancel)
+                return
+            finally:
+                resp.close()
+
+        if all_rate_limited and (cancel is None or not cancel.is_set()):
+            indic = _detect_indic_lang(text)
+            fallback_lang = "te" if indic == "te-IN" else ("hi" if indic == "hi-IN" else (self.lang or "en"))
+            print(f"[Google TTS/gemini] all models hit 429, falling back to gTTS ({fallback_lang})")
+            self._synth_gtts(text, emit, cancel, lang_override=fallback_lang)
+            return
+        if last_err is not None:
+            raise last_err
 
     def preview(self, text, ref_path=None, ref_text=None, emit=None, cancel=None):
         self.synthesize_stream(text, emit, cancel)

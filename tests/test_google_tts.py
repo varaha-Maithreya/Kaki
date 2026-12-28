@@ -289,3 +289,105 @@ def test_pipeline_stream_reply_with_google_tts_and_tags(monkeypatch):
     assert all(ev["sample_rate"] == SAMPLE_RATE for ev in audios)
     assert pipeline.brain.memory == [("hi", ["Hi! Glad to help."])]
     tts.close()
+
+
+def test_gemini_tts_429_cascade_and_gtts_fallback(monkeypatch):
+    pcm = np.full(2400, 123, dtype="<i2").tobytes()
+    sse_ok = (
+        f"data: {json.dumps({'event_type': 'step.delta', 'delta': {'type': 'audio', 'data': base64.b64encode(pcm).decode()}})}\n\n"
+        "data: [DONE]\n\n"
+    ).encode("utf-8")
+
+    class FakeResp:
+        def __init__(self, status_code, body=b""):
+            self.status_code = status_code
+            self.raw = io.BytesIO(body)
+            self.text = body.decode("utf-8", errors="ignore")
+
+        def json(self):
+            return json.loads(self.text)
+
+        def close(self):
+            pass
+
+    calls = []
+
+    def fake_post(url, json=None, **kwargs):
+        calls.append(json["model"])
+        if json["model"] == "gemini-3.8-flash-lite-tts":
+            return FakeResp(429, b'{"error":{"message":"rate limit"}}')
+        return FakeResp(200, sse_ok)
+
+    monkeypatch.delenv("SARVAM_API_KEY", raising=False)
+    tts = GoogleTTS(engine="gemini", gemini_api_key="test-key", voice="Achernar", model="gemini-3.8-flash-lite-tts")
+    tts.http.post = fake_post
+    got = []
+    tts.synthesize_stream("Hello fallback test", got.append)
+    assert calls == ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"]
+    assert b"".join(got) == pcm
+
+    # All Gemini models return 429 -> falls back to gTTS
+    gtts_called = {}
+
+    def fake_gtts(text, emit, cancel, lang_override=""):
+        gtts_called["lang"] = lang_override
+        emit(pcm)
+
+    tts.http.post = lambda *a, **kw: FakeResp(429, b'{"error":{"message":"rate limit"}}')
+    tts._synth_gtts = fake_gtts
+    got2 = []
+    tts.synthesize_stream("నమస్కారం ఎలా ఉన్నారు", got2.append)
+    assert gtts_called["lang"] == "te"
+    assert b"".join(got2) == pcm
+    tts.close()
+
+
+def test_sarvam_bulbul_auto_routes_telugu(monkeypatch):
+    from audio.tts_backends import SARVAM_TTS_URL
+
+    pcm = np.full(2400, 42, dtype="<i2").tobytes()
+    wav_bytes = _make_wav_bytes(pcm, rate=SAMPLE_RATE)
+
+    class FakeResp:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+            self.raw = io.BytesIO(payload if isinstance(payload, bytes) else b"")
+            self.text = ""
+
+        def json(self):
+            return self._payload
+
+        def close(self):
+            pass
+
+    monkeypatch.setenv("SARVAM_API_KEY", "sarvam-test-key")
+    posted = []
+
+    def fake_post(url, json=None, headers=None, **kwargs):
+        posted.append((url, json, headers))
+        if url == SARVAM_TTS_URL:
+            return FakeResp(200, {"audios": [base64.b64encode(wav_bytes).decode()]})
+        sse = (
+            f"data: {globals()['json'].dumps({'event_type': 'step.delta', 'delta': {'type': 'audio', 'data': base64.b64encode(pcm).decode()}})}\n\n"
+            "data: [DONE]\n\n"
+        ).encode("utf-8")
+        return FakeResp(200, sse)
+
+    tts = GoogleTTS(engine="gemini", gemini_api_key="gem-key", voice="Achernar", model="gemini-3.8-flash-lite-tts")
+    tts.http.post = fake_post
+
+    te_chunks = []
+    tts.synthesize_stream("నమస్కారం, ఎలా ఉన్నారు?", te_chunks.append)
+    assert posted[0][0] == SARVAM_TTS_URL
+    assert posted[0][1]["target_language_code"] == "te-IN"
+    assert posted[0][1]["model"] == "bulbul:v3"
+    assert posted[0][1]["speaker"] == "priya"
+    assert posted[0][2]["api-subscription-key"] == "sarvam-test-key"
+    assert b"".join(te_chunks) == pcm
+
+    en_chunks = []
+    tts.synthesize_stream("Hello there!", en_chunks.append)
+    assert posted[1][0] == GEMINI_INTERACTIONS_URL
+    assert b"".join(en_chunks) == pcm
+    tts.close()
