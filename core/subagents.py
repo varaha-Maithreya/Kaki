@@ -131,7 +131,7 @@ Constraints:
   workspace '{workspace}/' afterwards. Everything else is deleted when the script ends.
 - SAFETY GUARDRAIL: You are STRICTLY FORBIDDEN from deleting files. Do NOT use os.remove(), os.unlink(), or shutil.rmtree().
 - CORE PROTECTION: You are STRICTLY FORBIDDEN from reading or modifying anything inside Kaki's own directory '{root}/',
-  her settings, data, keys or process. Scripts that try are refused before they run.
+  its settings, data, keys or process. Scripts that try are refused before they run.
 - NATIVE EMAIL: To send emails, import and use the `send_email` function from `email_sender.py` (e.g. `from email_sender import send_email; send_email("to@example.com", "Subject", "Body")`).
   It only works when the sandbox has network access.
 - NATIVE LISTS AND NOTES: write them as files in 'output/' (e.g. 'output/shopping_list.json').

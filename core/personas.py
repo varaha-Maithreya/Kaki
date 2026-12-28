@@ -232,7 +232,7 @@ def update(pid: str, data: dict, base_version: int = None) -> dict:
 
 def delete(pid: str):
     if pid == BUILTIN_ID:
-        raise StudioError("Kaki is built in. You can reset her, but not delete her.")
+        raise StudioError("Kaki is built in. You can reset it, but not delete it.")
     with studio_fs.lock:
         _load(pid)
         if active_id() == pid:

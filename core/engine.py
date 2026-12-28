@@ -441,7 +441,14 @@ class Engine:
                 )
         except Exception:
             pass
-        return f"<LIVE_STATE>\nLaptop browser: {browser_line}\nRunning shell processes: {proc_line}\n</LIVE_STATE>"
+        import shutil as _shutil
+        if getattr(self, "_has_podman", None) is None:
+            self._has_podman = bool(_shutil.which("podman"))
+        podman_line = (
+            "\nPodman: installed (rootless containers via laptop_shell)"
+            if self._has_podman else ""
+        )
+        return f"<LIVE_STATE>\nLaptop browser: {browser_line}\nRunning shell processes: {proc_line}{podman_line}\n</LIVE_STATE>"
 
     def emotion_block(self) -> str:
         """Live emotional state formatted for LLMBrain's system prompt."""
@@ -815,7 +822,7 @@ class Engine:
                     time.sleep(3)
                 voice = self._voice or default_voice()
                 if voice:
-                    progress("Sending her voice to the GPU worker...")
+                    progress("Sending voice to the GPU worker...")
                     tts.set_voice(*voice)
         except TTSError as e:
             if tts is not None and v["mode"] in ("remote", "google"):

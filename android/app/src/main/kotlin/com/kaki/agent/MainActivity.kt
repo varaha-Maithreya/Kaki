@@ -119,6 +119,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var audioPlayer: PcmAudioPlayer
     private val mainHandler = Handler(Looper.getMainLooper())
     private var speechRecognizer: SpeechRecognizer? = null
+    private val smartRecorder = SmartVoiceRecorder()
+    private var transcribeJob: Job? = null
     private var streamJob: Job? = null
     private val sessionId = UUID.randomUUID().toString().replace("-", "")
 
@@ -566,6 +568,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun finishListeningEarly() {
+        if (smartRecorder.isRecording) {
+            setOrbVisual(OrbMode.THINKING, "Transcribing...")
+            smartRecorder.stopAndFinalize()
+            return
+        }
         val partial = livePartialState.trim()
         stopSpeechRecognizer(destroy = false)
         if (partial.isNotEmpty() && !isLikelySelfEcho(partial)) {
@@ -582,6 +589,9 @@ class MainActivity : ComponentActivity() {
     private fun cancelListening() {
         followUpListenAfterReply = false
         livePartialState = ""
+        transcribeJob?.cancel()
+        transcribeJob = null
+        smartRecorder.cancel()
         stopSpeechRecognizer(destroy = false)
         setOrbVisual(OrbMode.IDLE, "Tap mic to speak")
     }
@@ -605,10 +615,61 @@ class MainActivity : ComponentActivity() {
 
     private val startRecRunnable = Runnable {
         if (isGenerating || isSpeaking) return@Runnable
+        smartRecorder.cancel()
+        transcribeJob?.cancel()
+        transcribeJob = null
+        livePartialState = ""
+        setOrbVisual(OrbMode.LISTENING, "Listening...")
+        smartRecorder.start(
+            onLevel = { lvl ->
+                if (orbModeState == OrbMode.LISTENING) {
+                    voiceLevelState = lvl
+                }
+            },
+            onHearingSpeech = {
+                if (!isGenerating && !isSpeaking) {
+                    setOrbVisual(OrbMode.LISTENING, "Hearing voice...")
+                }
+            },
+            onFinished = { wavBytes ->
+                voiceLevelState = 0f
+                if (isGenerating || isSpeaking) return@start
+                if (wavBytes == null || wavBytes.isEmpty()) {
+                    voiceFollowUpCount = 0
+                    setOrbVisual(OrbMode.IDLE, "Tap mic to speak")
+                    return@start
+                }
+                setOrbVisual(OrbMode.THINKING, "Transcribing...")
+                transcribeJob = kotlinx.coroutines.MainScope().launch {
+                    val res = KakiClient.transcribeAudio(prefs.serverUrl, wavBytes)
+                    transcribeJob = null
+                    val text = res.getOrNull()?.trim().orEmpty()
+                    if (res.isFailure) {
+                        setOrbVisual(OrbMode.IDLE, "Transcribe failed — tap to retry")
+                        return@launch
+                    }
+                    if (text.isNotEmpty() && !isLikelySelfEcho(text)) {
+                        lastUserWasGoodbye = isGoodbyePhrase(text)
+                        followUpListenAfterReply = !lastUserWasGoodbye && voiceFollowUpCount < 8
+                        sendMessage(text, kotlinx.coroutines.MainScope())
+                    } else {
+                        voiceFollowUpCount = 0
+                        setOrbVisual(OrbMode.IDLE, "Tap mic to speak")
+                    }
+                }
+            },
+            onInitFailed = {
+                startFallbackSpeechRecognizer()
+            },
+        )
+    }
+
+    private fun startFallbackSpeechRecognizer() {
+        if (isGenerating || isSpeaking) return
         val sr = ensureSpeechRecognizer()
         if (sr == null) {
             setOrbVisual(OrbMode.IDLE, "Speech unavailable — tap keyboard to type")
-            return@Runnable
+            return
         }
         try {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -619,6 +680,14 @@ class MainActivity : ComponentActivity() {
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    putExtra(
+                        RecognizerIntent.EXTRA_BIASING_STRINGS,
+                        arrayListOf(
+                            "podman", "sudo", "passwordless", "backend", "frontend",
+                            "dashboard.js", "xdotool", "Tailscale", "Playwright",
+                            "GitHub", "APK", "Kaki", "jasmine",
+                        ),
+                    )
                     putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
                     putExtra(
                         RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH,
@@ -629,7 +698,6 @@ class MainActivity : ComponentActivity() {
                         arrayListOf("en-US", "en-IN", "te-IN", "hi-IN"),
                     )
                 }
-                // Snappier turn-taking with natural mid-sentence breathing room.
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1150L)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 950L)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 2200L)
@@ -645,6 +713,9 @@ class MainActivity : ComponentActivity() {
 
     private fun stopSpeechRecognizer(destroy: Boolean = false) {
         mainHandler.removeCallbacks(startRecRunnable)
+        transcribeJob?.cancel()
+        transcribeJob = null
+        smartRecorder.cancel()
         voiceLevelState = 0f
         try {
             speechRecognizer?.stopListening()

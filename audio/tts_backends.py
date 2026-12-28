@@ -207,7 +207,7 @@ class LocalTTS:
             else:
                 self.csm.apply_fast_depth()
 
-        say("Tuning her voice...")
+        say("Tuning voice...")
         self.voice = None
         self.set_voice(*(voice or (None, None)))
         say("Warming up...")
@@ -408,7 +408,7 @@ GOOGLE_TTS_ENGINES = ("auto", "gtts", "cloud", "gemini")
 DEFAULT_GOOGLE_CLOUD_VOICE = "en-US-Neural2-F"
 DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-lite-tts"
 DEFAULT_GEMINI_TTS_VOICE = "Kore"
-GEMINI_TTS_FALLBACK_MODELS = ("gemini-3.8-flash-tts", "gemini-3.1-flash-tts-preview")
+GEMINI_TTS_FALLBACK_MODELS = ("gemini-3.8-flash-tts",)
 GOOGLE_CLOUD_TTS_URL = "https://texttospeech.googleapis.com/v1/text:synthesize"
 GEMINI_INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 SARVAM_TTS_URL = "https://api.sarvam.ai/text-to-speech"
@@ -797,7 +797,6 @@ class GoogleTTS:
                 models.append(m)
 
         last_err = None
-        all_rate_limited = True
         for model in models:
             if cancel is not None and cancel.is_set():
                 return
@@ -812,41 +811,40 @@ class GoogleTTS:
                 resp = self.http.post(
                     GEMINI_INTERACTIONS_URL, json=body, headers=headers, stream=True, timeout=(6, 60)
                 )
-            except (requests.ConnectionError, requests.Timeout):
-                raise TTSError("Couldn't reach Gemini TTS.", "Check your internet connection and retry.") from None
+            except (requests.ConnectionError, requests.Timeout) as exc:
+                last_err = TTSError(f"Couldn't reach Gemini TTS ({type(exc).__name__}).", "Check your internet connection and retry.")
+                print(f"[Google TTS/gemini] {model} network error ({type(exc).__name__}), falling back...")
+                continue
             try:
-                if resp.status_code == 429:
-                    detail = ""
-                    try:
-                        err = resp.json().get("error") or {}
-                        detail = err.get("message", "") if isinstance(err, dict) else str(err)
-                    except ValueError:
-                        detail = resp.text or ""
-                    last_err = _google_http_error("Gemini TTS", 429, detail)
-                    print(f"[Google TTS/gemini] {model} hit 429, falling back...")
-                    continue
                 if resp.status_code >= 400:
-                    all_rate_limited = False
                     detail = ""
                     try:
                         err = resp.json().get("error") or {}
                         detail = err.get("message", "") if isinstance(err, dict) else str(err)
                     except ValueError:
                         detail = resp.text or ""
-                    raise _google_http_error("Gemini TTS", resp.status_code, detail)
+                    last_err = _google_http_error("Gemini TTS", resp.status_code, detail)
+                    print(f"[Google TTS/gemini] {model} HTTP {resp.status_code}, falling back...")
+                    continue
+                pcm_buf = bytearray()
                 for ev in _sse_json_events(resp, cancel):
+                    if cancel is not None and cancel.is_set():
+                        return
                     if ev.get("event_type") == "step.delta":
                         delta = ev.get("delta") or {}
                         if delta.get("type") == "audio" and delta.get("data"):
-                            _emit_pcm_chunks(base64.b64decode(delta["data"]), emit, cancel)
-                return
+                            pcm_buf.extend(base64.b64decode(delta["data"]))
+                if pcm_buf:
+                    _emit_pcm_chunks(bytes(pcm_buf), emit, cancel)
+                    return
+                print(f"[Google TTS/gemini] {model} returned empty audio, falling back...")
             finally:
                 resp.close()
 
-        if all_rate_limited and (cancel is None or not cancel.is_set()):
+        if cancel is None or not cancel.is_set():
             indic = _detect_indic_lang(text)
             fallback_lang = "te" if indic == "te-IN" else ("hi" if indic == "hi-IN" else (self.lang or "en"))
-            print(f"[Google TTS/gemini] all models hit 429, falling back to gTTS ({fallback_lang})")
+            print(f"[Google TTS/gemini] falling back to gTTS ({fallback_lang})")
             self._synth_gtts(text, emit, cancel, lang_override=fallback_lang)
             return
         if last_err is not None:

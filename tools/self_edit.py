@@ -295,8 +295,8 @@ def _git_diff(path: str = "") -> str:
     return "\n\n".join(parts)
 
 
-def _run_tests(target: str = "tests/test_mission_control.py") -> str:
-    raw = (target or "tests/test_mission_control.py").strip()
+def _run_tests(target: str = "tests/test_agent.py") -> str:
+    raw = (target or "tests/test_agent.py").strip()
     if _SHELL_META_RE.search(raw):
         raise ToolError("Invalid characters in test target.")
     candidate = os.path.expanduser(raw)
@@ -450,10 +450,10 @@ def make_tools() -> List[Tool]:
             parameters={
                 "type": "object",
                 "properties": {
-                    "target": {"type": "string", "description": "Path inside tests/, default 'tests/test_mission_control.py'."},
+                    "target": {"type": "string", "description": "Path inside tests/, default 'tests/test_agent.py'."},
                 },
             },
-            handler=lambda args: _run_tests(args.get("target", "tests/test_mission_control.py")),
+            handler=lambda args: _run_tests(args.get("target", "tests/test_agent.py")),
             requires_approval=True,
             source="self_edit",
         ),

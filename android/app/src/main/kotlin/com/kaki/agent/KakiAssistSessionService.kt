@@ -53,6 +53,8 @@ private class KakiAssistSession(
     private val sessionId = UUID.randomUUID().toString().replace("-", "")
 
     private var recognizer: SpeechRecognizer? = null
+    private val smartRecorder = SmartVoiceRecorder()
+    private var transcribeJob: Job? = null
     private var audioPlayer: PcmAudioPlayer? = null
     private var streamJob: Job? = null
 
@@ -289,7 +291,10 @@ private class KakiAssistSession(
         }
         when (currentState) {
             SheetState.LISTENING -> {
-                if (lastPartial.isNotBlank()) {
+                if (smartRecorder.isRecording) {
+                    renderState(SheetState.THINKING, "Transcribing...", "Processing audio...")
+                    smartRecorder.stopAndFinalize()
+                } else if (lastPartial.isNotBlank()) {
                     val pending = lastPartial.trim()
                     stopRecognizer()
                     isListening = false
@@ -359,6 +364,45 @@ private class KakiAssistSession(
         isListening = true
         renderState(SheetState.LISTENING, "Listening...", "Speak now...")
 
+        smartRecorder.start(
+            onLevel = { lvl ->
+                if (isShown && isListening) orbView?.setVoiceLevel(lvl)
+            },
+            onHearingSpeech = {
+                if (isShown && isListening) {
+                    renderState(SheetState.LISTENING, "Hearing voice...", "Speak now...")
+                }
+            },
+            onFinished = { wavBytes ->
+                orbView?.setVoiceLevel(0f)
+                if (!isShown) return@start
+                isListening = false
+                if (wavBytes == null || wavBytes.isEmpty()) {
+                    renderState(SheetState.IDLE, "Ready", "Didn't hear anything — tap to speak.")
+                    return@start
+                }
+                renderState(SheetState.THINKING, "Transcribing...", "Processing audio...")
+                transcribeJob = scope.launch {
+                    val res = KakiClient.transcribeAudio(Prefs(ctx).serverUrl, wavBytes)
+                    transcribeJob = null
+                    if (!isShown) return@launch
+                    val text = res.getOrNull()?.trim().orEmpty()
+                    if (res.isFailure) {
+                        renderState(SheetState.ERROR, "Try again", "Transcription failed — tap to retry.")
+                    } else if (text.isNotEmpty()) {
+                        sendPrompt(text)
+                    } else {
+                        renderState(SheetState.IDLE, "Ready", "Didn't hear anything — tap to speak.")
+                    }
+                }
+            },
+            onInitFailed = {
+                startFallbackRecognizer()
+            },
+        )
+    }
+
+    private fun startFallbackRecognizer() {
         try {
             val sr = SpeechRecognizer.createSpeechRecognizer(context)
             sr.setRecognitionListener(recListener)
@@ -372,6 +416,14 @@ private class KakiAssistSession(
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    putExtra(
+                        RecognizerIntent.EXTRA_BIASING_STRINGS,
+                        arrayListOf(
+                            "podman", "sudo", "passwordless", "backend", "frontend",
+                            "dashboard.js", "xdotool", "Tailscale", "Playwright",
+                            "GitHub", "APK", "Kaki", "jasmine",
+                        ),
+                    )
                     putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
                     putExtra(
                         RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH,
@@ -651,6 +703,9 @@ private class KakiAssistSession(
     }
 
     private fun stopRecognizer() {
+        transcribeJob?.cancel()
+        transcribeJob = null
+        smartRecorder.cancel()
         orbView?.setVoiceLevel(0f)
         try {
             recognizer?.stopListening()

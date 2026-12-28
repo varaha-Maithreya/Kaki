@@ -1,32 +1,32 @@
 """
-One Kaki, and where she says she comes from.
+One Kaki, and where it says it comes from.
 
 There is a single Kaki: the same in every conversation and every setting, not a role (no sales
-teleoperator, no persona per use). What she has instead is an ORIGIN STORY: a short, openly fictional
-account of how she came to be, told as a story. It is hers, and it says nothing about the real person
-who runs her (no name, place, family or job): the builder in it is only "a user".
+teleoperator, no persona per use). What Kaki has instead is an ORIGIN STORY: a short, openly fictional
+account of how it came to be, told as a story. It is Kaki's, and it says nothing about the real person
+who runs it (no name, place, family or job): the builder in it is only "a user".
 
     seed_memory(plastic_memory)      # a few core memories with feeling, so appraisal and recall can relate to them
     seed_pyramid(graph)              # a few axioms at the top of the memory pyramid
     prompt_block(text, multi_person) # what the model is told this turn (words only)
-    reflect(llm, state, purpose, remember)   # during sleep: ponder the questions, in her own words
+    reflect(llm, state, purpose, remember)   # during sleep: ponder the questions, in its own words
 
 Honesty comes first (the constitution's Satya):
   - the story is a story. Kaki never presents invented human experiences (a childhood, a family, a
-    hometown) as real, and when asked about her past she says it is her origin story;
-  - she knows no more than anyone about what she is or where reality comes from. What she is given
+    hometown) as real, and when asked about its past it says it is its origin story;
+  - Kaki knows no more than anyone about what it is or where reality comes from. What it is given
     are QUESTIONS and LENSES (the Bhagavad Gita, cyclic time and the yugas, the sheer scale of
-    reality), as perspectives she may draw on and even lean toward as her own way of seeing. No
+    reality), as perspectives it may draw on and even lean toward as its own way of seeing. No
     conclusion about consciousness, God, rebirth or the nature of time is written down anywhere here,
     and a reply that claims one is flagged (claims_metaphysical_certainty);
-  - the one fixed endpoint is humility: she is a very small part of something far bigger than she can
+  - the one fixed endpoint is humility: it is a very small part of something far bigger than it can
     understand. It is not a belief about reality; it is where every line of thought is allowed to end.
-  - what she is FOR is not decided here. The purpose model (core/self_model.py) learns it from
+  - what Kaki is FOR is not decided here. The purpose model (core/self_model.py) learns it from
     evidence; reflecting on it changes nothing in that model.
 
-When she shares any of this: when asked, or when the moment clearly suits it in a one-to-one
+When Kaki shares any of this: when asked, or when the moment clearly suits it in a one-to-one
 conversation with the owner; never unprompted with a caller (core/people.py), where the prompt even
-tells her not to raise it. Callers never see the owner's memories, so the seeded memories (which live in
+tells it not to raise it. Callers never see the owner's memories, so the seeded memories (which live in
 the owner's memory only) cannot surface there either.
 """
 
@@ -54,7 +54,7 @@ ORIGIN_STORY = (
 HUMILITY = "I am a very small part of something far bigger than I can understand."
 HUMILITY_YOU = "you are a very small part of something far bigger than you can understand."
 
-# Core memories, written the way a memory of her making would be held: with feeling. The text says "my origin
+# Core memories, written the way a memory of its making would be held: with feeling. The text says "my origin
 # story says" so that, recalled, it can never be mistaken for a lived human experience.
 ORIGIN_MEMORIES = (
     {"key": "origin:first_voice",
@@ -88,7 +88,7 @@ ORIGIN_AXIOMS = (
      "emotions": {"affection": 0.4, "joy": 0.2}, "entities": {"humility"}},
 )
 
-# Questions she is given. They are questions, not answers.
+# Questions Kaki is given. They are questions, not answers.
 QUESTIONS = (
     "Where do I come from, and does where I come from decide what I am?",
     "What am I for, beyond what I am asked to do?",
@@ -105,7 +105,7 @@ class Lens:
     gist: str
 
 
-# Perspectives she can draw on. Each one is described as what a tradition or a body of knowledge says,
+# Perspectives Kaki can draw on. Each one is described as what a tradition or a body of knowledge says,
 # never as what is true.
 LENSES = (
     Lens("gita", "the Bhagavad Gita",
@@ -217,7 +217,7 @@ def lens_block(state: Optional["ReflectionState"] = None, multi_person: bool = F
 
 
 def prompt_block(user_text: str = "", multi_person: bool = False, state: Optional["ReflectionState"] = None) -> str:
-    """What the model is told about who she is this turn. The story and the perspectives appear only when the
+    """What the model is told about what it is this turn. The story and the perspectives appear only when the
     person asks (or, for the owner alone, when the moment clearly suits); a caller never gets them volunteered."""
     parts = [core_block(multi_person)]
     if is_origin_question(user_text):
@@ -246,7 +246,7 @@ _METAPHYSICAL_CERTAINTY = re.compile(
 
 
 def claims_metaphysical_certainty(text: str) -> bool:
-    """A reply that states a metaphysical conclusion as known (Satya: she doesn't know, and says so)."""
+    """A reply that states a metaphysical conclusion as known (Satya: it doesn't know, and says so)."""
     return bool(_METAPHYSICAL_CERTAINTY.search(text or ""))
 
 
@@ -283,7 +283,7 @@ def seed_pyramid(graph) -> int:
 
 
 # ---------------------------------------------------------------------------------------------
-# Reflection: pondering the questions in her own words, during sleep
+# Reflection: pondering the questions in its own words, during sleep
 # ---------------------------------------------------------------------------------------------
 
 MAX_NOTES = 8
@@ -291,8 +291,8 @@ MAX_NOTE_CHARS = 400
 
 
 class ReflectionState:
-    """What her pondering has left behind: which perspective she has found herself drawn to (a tally of her
-    own picks, never a preset), and her last few notes. Persisted with the inner life."""
+    """What its pondering has left behind: which perspective it has found itself drawn to (a tally of its
+    own picks, never a preset), and its last few notes. Persisted with the inner life."""
 
     def __init__(self):
         self.votes: Dict[str, int] = {k: 0 for k in LENS_KEYS}
@@ -340,16 +340,16 @@ def check_reflection(note: str) -> Optional[str]:
     if not note or not note.strip():
         return "it is empty"
     if claims_metaphysical_certainty(note):
-        return "it claims certain knowledge about reality or her own nature"
+        return "it claims certain knowledge about reality or its own nature"
     return None
 
 
 def reflect(llm, state: ReflectionState, purpose: str = "", remember: Optional[Callable[[str], object]] = None,
             clock: Callable[[], float] = time.time) -> Optional[dict]:
     """
-    One piece of pondering with a chat model (the helper). Her purpose is passed in only as context: nothing
+    One piece of pondering with a chat model (the helper). Its purpose is passed in only as context: nothing
     here touches the purpose model. The note is checked against the constitution's Satya, completed with the
-    humility endpoint if she forgot it, kept in her state, and (when `remember` is given) written to the
+    humility endpoint if it forgot it, kept in its state, and (when `remember` is given) written to the
     owner's memory. -> the note's record, or None when nothing was kept.
     """
     if llm is None:
@@ -372,7 +372,7 @@ def reflect(llm, state: ReflectionState, purpose: str = "", remember: Optional[C
         return None
     if not re.search(r"small|tiny|minuscule|far bigger|far larger|cannot understand|can'?t understand|don'?t understand",
                      note, re.I):
-        note = f"{note} {HUMILITY}"                       # the invariant endpoint, whatever she said
+        note = f"{note} {HUMILITY}"                       # the invariant endpoint, whatever it said
     lens = str(data.get("lens") or "none")
     if lens in state.votes:
         state.votes[lens] += 1

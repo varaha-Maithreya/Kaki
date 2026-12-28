@@ -266,7 +266,7 @@ class InnerLife:
                                           enforced=False)
                 flags.append("claimed_certainty")
             if reply and identity.claims_metaphysical_certainty(reply):
-                constitution.audit.record("reply_flagged", "satya", "claimed certain knowledge about reality or herself",
+                constitution.audit.record("reply_flagged", "satya", "claimed certain knowledge about reality or itself",
                                           enforced=False)
                 flags.append("claimed_metaphysical_certainty")
             self.stats.episodes += 1

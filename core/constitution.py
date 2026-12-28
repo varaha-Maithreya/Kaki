@@ -423,7 +423,7 @@ def check_tool_call(tool_name: str, args: dict) -> Optional[str]:
         reason = self_access_reason(s)
         if reason:
             msg = (f"Refused by Kaki's constitution (no self-preservation): {reason}. "
-                   "Kaki never reads or changes her own program, data, settings, keys, budget or server.")
+                   "Kaki never reads or changes its own program, data, settings, keys, budget or server.")
             audit.record("tool_refused", "no_self_preservation", f"{tool_name}: {reason}")
             return msg
     return None

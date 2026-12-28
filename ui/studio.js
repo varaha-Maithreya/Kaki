@@ -318,7 +318,7 @@ async function activatePersona(id) {
     } catch (e) { errToast(e); }
 }
 async function resetPersona(id) {
-    if (!await confirmDialog('Reset Kaki?', 'This clears every edit and learned source, back to how she shipped.', 'Reset', true)) return;
+    if (!await confirmDialog('Reset Kaki?', 'This clears every edit and learned source, back to how it shipped.', 'Reset', true)) return;
     try { await post(`/personas/${id}/reset`); okToast('Reset to factory settings.'); route(); } catch (e) { errToast(e); }
 }
 async function deletePersona(id) {

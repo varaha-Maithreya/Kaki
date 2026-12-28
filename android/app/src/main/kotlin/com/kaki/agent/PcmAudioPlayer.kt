@@ -218,7 +218,7 @@ class PcmAudioPlayer(
     }
 
     companion object {
-        // ~160ms pre-buffer at 24 kHz mono 16-bit PCM eliminates startup clicks & underruns.
-        private const val PREBUFFER_BYTES = 7680
+        // ~300ms pre-buffer at 24 kHz mono 16-bit PCM eliminates startup clicks & Tailscale underruns.
+        private const val PREBUFFER_BYTES = 14400
     }
 }

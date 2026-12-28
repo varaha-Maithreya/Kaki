@@ -174,7 +174,7 @@
         const supported = 'speechSynthesis' in window;
         let voice = null;
         let pending = 0;
-        const PREFERRED = /(aria|jenny|samantha|zira|ava|allison|google us english|female)/i;
+        const PREFERRED = /(google us english|natural|neural)/i;
         function pick() {
             if (!supported) return;
             const voices = speechSynthesis.getVoices().filter((v) => /^en/i.test(v.lang));
@@ -580,7 +580,7 @@
         return el('div', { class: 'jz-panel' },
             !compact && el('div', { class: 'jz-panel-head' },
                 el('h3', { class: 'jz-h3', text: 'Who does Kaki think with?' }),
-                el('p', { class: 'jz-sub', text: 'Pick the AI model that writes her words. Switch any time; her voice stays the same.' })),
+                el('p', { class: 'jz-sub', text: 'Pick the AI model that writes Kaki’s words. Switch any time; the voice stays the same.' })),
             filters, grid, detail);
     }
 
@@ -682,7 +682,7 @@
                         links: [extLink('https://huggingface.co/sesame/csm-1b', '1. Accept the model terms'),
                             extLink('https://huggingface.co/settings/tokens', '2. Create a Read token'), guideLink('huggingface')],
                     }),
-                    el('p', { class: 'jz-help', text: 'The first start downloads the voice model (a few GB). After that she loads in about a minute, fully offline.' }),
+                    el('p', { class: 'jz-help', text: 'The first start downloads the voice model (a few GB). After that it loads in about a minute, fully offline.' }),
                     !compact && el('details', { class: 'jz-details' }, el('summary', { text: 'Advanced' }),
                         textField({ label: 'GPU device', value: draft.device, placeholder: 'cuda', help: 'cuda, cuda:1 for a second GPU, mps for Apple Silicon, or cpu (very slow).', onInput: (v) => { draft.device = v || draft.device; } })),
                 ];
@@ -715,7 +715,7 @@
                 ];
             } else {
                 body = [
-                    el('p', { class: 'jz-help', text: 'Great for trying Kaki right now on any computer. Switch to a GPU voice later for her real, expressive voice.' }),
+                    el('p', { class: 'jz-help', text: 'Great for trying Kaki right now on any computer. Switch to a GPU voice later for an expressive voice.' }),
                     el('div', { class: 'jz-actions start' }, el('button', {
                         class: 'jz-btn ghost', type: 'button',
                         onclick: () => KakiVoice.speak('Hi! I’m Kaki. This is my basic browser voice. Give me a GPU and I sound a lot more like myself.'),
@@ -747,7 +747,7 @@
                         await saveSettings({ voice });
                         Object.assign(saved, S.settings.voice);
                         draft.worker_token = draft.hf_token = draft.google_api_key = null;
-                        toast(draft.mode === 'browser' ? 'Using the browser voice.' : 'Saved. Starting her voice…');
+                        toast(draft.mode === 'browser' ? 'Using the browser voice.' : 'Saved. Starting voice…');
                         renderDetail();
                         if (onSaved) onSaved();
                     } catch (e) {
@@ -766,7 +766,7 @@
             live.dataset.mounted = '1';
             if (v.state === 'loading') {
                 live.replaceChildren(el('div', { class: 'jz-live-row loading' }, el('span', { class: 'jz-spinner' }),
-                    el('div', null, el('strong', { text: 'Starting her voice' }), el('div', { class: 'jz-help', text: v.detail })),
+                    el('div', null, el('strong', { text: 'Starting voice' }), el('div', { class: 'jz-help', text: v.detail })),
                     el('div', { class: 'jz-bar' }, el('span'))));
             } else if (v.state === 'error') {
                 live.replaceChildren(callout('err', v.detail, v.hint && el('p', { text: v.hint }),
@@ -776,7 +776,7 @@
                     live.replaceChildren(callout('ok', `Using Google TTS (${v.engine || 'gtts'}${v.voice ? ` · ${v.voice}` : ''}).`));
                 } else {
                     const where = v.mode === 'remote' ? 'Cloud GPU' : 'this computer';
-                    live.replaceChildren(callout('ok', `Her voice is running on ${where}${v.gpu ? ` (${v.gpu})` : ''}.`));
+                    live.replaceChildren(callout('ok', `Voice is running on ${where}${v.gpu ? ` (${v.gpu})` : ''}.`));
                 }
             } else if (v.state === 'browser') {
                 live.replaceChildren(callout('ok', 'Using the browser voice.'));
@@ -791,7 +791,7 @@
         const off = onStatus((st) => { if (!live.isConnected) off(); else renderLive(st); });
         return el('div', { class: 'jz-panel' },
             !compact && el('div', { class: 'jz-panel-head' },
-                el('h3', { class: 'jz-h3', text: 'Where does her voice run?' }),
+                el('h3', { class: 'jz-h3', text: 'Where does the voice run?' }),
                 el('p', { class: 'jz-sub', text: 'Use Google TTS with no GPU, run CSM-1B on an NVIDIA GPU (yours or rented), or use your browser’s voice.' })),
             gpuBanner(), live, cards, detail);
     }
@@ -866,8 +866,8 @@
             steps: [
                 { title: 'Tap the mic', text: 'Press the microphone button once. Your browser asks for microphone access: click Allow.', visual: { type: 'orb', mic: true, states: [['idle', 'Tap to start'], ['listening', 'Listening…']] } },
                 { title: 'Just talk', text: 'Speak naturally. When you pause for about a second and a half, Kaki starts to answer.', visual: { type: 'orb', caption: 'Hey Kaki, guess what happened today!', states: [['listening', 'Listening…']] } },
-                { title: 'She thinks, then speaks', text: 'Her voice starts as soon as her first sentence exists, not after the whole reply, so it feels like a real conversation.', visual: { type: 'orb', states: [['thinking', 'Thinking…'], ['speaking', 'Speaking…']], caption: 'Oh? [laugh] Tell me everything!' } },
-                { title: 'Interrupt her any time', text: 'Just start talking while she speaks. She stops mid-sentence and listens, like a person would.', visual: { type: 'orb', states: [['speaking', 'Speaking…'], ['listening', 'Listening…']], caption: 'Wait, actually…' } },
+                { title: 'It thinks, then speaks', text: 'Audio starts as soon as the first sentence exists, not after the whole reply, so it feels like a real conversation.', visual: { type: 'orb', states: [['thinking', 'Thinking…'], ['speaking', 'Speaking…']], caption: 'Oh? [laugh] Tell me everything!' } },
+                { title: 'Interrupt any time', text: 'Just start talking while Kaki speaks. It stops mid-sentence and listens, like a person would.', visual: { type: 'orb', states: [['speaking', 'Speaking…'], ['listening', 'Listening…']], caption: 'Wait, actually…' } },
                 { title: 'Rather type?', text: 'Use the message box instead. It works in every browser, even ones that can’t transcribe speech.', visual: { type: 'celebrate', emoji: '⌨️' } },
             ],
         },
@@ -900,15 +900,15 @@
             steps: [
                 { title: 'Get a key from the provider', text: 'Each provider has a keys page. Create a key there and copy it. Paid providers need a little credit first.', visual: { type: 'keys', rows: [['🌀', 'OpenAI', 'platform.openai.com/api-keys'], ['✳️', 'Anthropic Claude', 'console.anthropic.com'], ['⚡', 'Groq (free tier)', 'console.groq.com/keys'], ['🔀', 'OpenRouter', 'openrouter.ai/keys']] } },
                 { title: 'Paste it and load the models', text: 'In Settings > Brain, pick the provider, paste the key and press “Load models” to see everything your key can use.', visual: { type: 'app', tab: 'Brain', cards: ['OpenAI', 'Claude', 'Groq'], pick: 'Groq', fields: [['API key', 'gsk_••••••••••••'], ['Model', 'llama-3.3-70b-versatile']], button: 'Test', result: '✓ Answered in 180 ms' } },
-                { title: 'Fast beats huge', text: 'For conversation, a quick model feels better than a giant slow one: she can only start talking once the first sentence arrives.', visual: { type: 'celebrate', emoji: '⚡' } },
+                { title: 'Fast beats huge', text: 'For conversation, a quick model feels better than a giant slow one: Kaki can only start talking once the first sentence arrives.', visual: { type: 'celebrate', emoji: '⚡' } },
             ],
         },
         {
-            id: 'runpod', icon: '☁️', title: 'Run her voice on a cloud GPU', mins: 5,
+            id: 'runpod', icon: '☁️', title: 'Run the voice on a cloud GPU', mins: 5,
             blurb: 'No GPU? Rent one by the hour and keep the app on your laptop.',
             cta: { label: 'Set up Cloud GPU', tab: 'voice', mode: 'remote' },
             steps: [
-                { title: 'How the split works', text: 'Your computer runs the app and the brain. A rented GPU runs only her voice and streams the audio back. You pay only while it’s switched on.', visual: { type: 'flow', nodes: [['💻', 'Your laptop', 'app + brain'], ['☁️', 'Cloud GPU', 'voice model']], links: ['sentences →'], back: true, note: 'Audio streams back in 0.3-second pieces, so she starts talking right away.' } },
+                { title: 'How the split works', text: 'Your computer runs the app and the brain. A rented GPU runs only the voice and streams the audio back. You pay only while it’s switched on.', visual: { type: 'flow', nodes: [['💻', 'Your laptop', 'app + brain'], ['☁️', 'Cloud GPU', 'voice model']], links: ['sentences →'], back: true, note: 'Audio streams back in 0.3-second pieces, so speech starts right away.' } },
                 { title: 'Rent a GPU', text: 'Create a RunPod account and add a few dollars of credit. Go to Pods > Deploy and pick any NVIDIA GPU with 8 GB or more.', visual: { type: 'browser', url: 'runpod.io/console/pods', heading: 'Deploy a Pod', fields: ['GPU: RTX A4000 · 16 GB', 'Template: RunPod PyTorch'], button: 'Deploy' } },
                 { title: 'Open port 8001', text: 'Before deploying, click “Edit Template” and add 8001 to “Expose HTTP Ports”. That’s the door Kaki knocks on.', visual: { type: 'browser', url: 'runpod.io/console/pods', heading: 'Edit Template', fields: ['Expose HTTP Ports: 8888, 8001'], button: 'Set Overrides' } },
                 { title: 'Paste one command', text: 'Open the pod’s web terminal (Connect > Start Web Terminal), paste this command, and paste your Hugging Face token when it asks.', visual: { type: 'terminal', title: 'root@runpod', lines: [['$', WORKER_CMD], ['>', 'Installing the voice engine…'], ['>', 'Paste your Hugging Face token (hf_…): ••••••••'], ['!', 'RunPod   https://abc123-8001.proxy.runpod.net'], ['!', 'Worker token:  jw_Xk29…']] } },
@@ -921,7 +921,7 @@
             blurb: 'Talk from your laptop or phone while the voice runs on your desktop.',
             cta: { label: 'Set up Cloud GPU', tab: 'voice', mode: 'remote' },
             steps: [
-                { title: 'Two computers, one Kaki', text: 'Your gaming PC’s graphics card runs her voice. Any other device on the same Wi-Fi can run the app.', visual: { type: 'flow', nodes: [['💻', 'Laptop', 'app + brain'], ['🖥️', 'Gaming PC', 'voice model']], links: ['same Wi-Fi'], back: true } },
+                { title: 'Two computers, one Kaki', text: 'Your gaming PC’s graphics card runs the voice. Any other device on the same Wi-Fi can run the app.', visual: { type: 'flow', nodes: [['💻', 'Laptop', 'app + brain'], ['🖥️', 'Gaming PC', 'voice model']], links: ['same Wi-Fi'], back: true } },
                 { title: 'Start the worker on the PC', text: 'On the gaming PC, download Kaki and double-click start_worker.bat. It installs everything and prints an address and a token.', visual: { type: 'terminal', title: 'start_worker.bat', lines: [['>', 'Installing the voice engine (first run only)…'], ['>', 'Voice model ready.'], ['!', 'Same Wi-Fi / LAN   http://192.168.1.42:8001'], ['!', 'Worker token:  jw_Pq71…']] } },
                 { title: 'Connect from the laptop', text: 'In Settings > Voice > Cloud GPU, paste the LAN address and token, then press Test connection.', visual: { type: 'app', tab: 'Voice', cards: ['This PC', 'Cloud GPU', 'Browser'], pick: 'Cloud GPU', fields: [['Worker address', 'http://192.168.1.42:8001'], ['Worker token', 'jw_Pq71••••••']], button: 'Test connection', result: '✓ Connected · RTX 3080 · 10 GB · 3 ms away' } },
                 { title: 'Away from home?', text: 'A free Cloudflare tunnel gives the PC a private https address: run this on the PC and paste the address it prints.', visual: { type: 'terminal', lines: [['$', 'cloudflared tunnel --url http://localhost:8001'], ['!', 'https://quiet-river-1234.trycloudflare.com']] } },
@@ -939,11 +939,11 @@
         },
         {
             id: 'how', icon: '⚡', title: 'How Kaki works', mins: 1,
-            blurb: 'Why she answers so quickly, and how she laughs without changing voice.',
+            blurb: 'Why Kaki answers so quickly, and how it laughs without changing voice.',
             steps: [
                 { title: 'Four stages, all overlapping', text: 'Your browser turns speech into text. The brain writes a reply word by word. Each finished sentence goes straight to the voice model, which streams audio back.', visual: { type: 'flow', nodes: [['🎙️', 'You', 'speech → text'], ['🧠', 'Brain', 'any LLM'], ['🔊', 'Voice', 'CSM-1B on a GPU']], links: ['words →', 'sentences →'], back: true } },
-                { title: 'She speaks before she’s done thinking', text: 'The first audio arrives about 0.2 seconds after the brain finishes its first clause, while the rest of the reply is still being written.', visual: { type: 'flow', nodes: [['✍️', 'Sentence 1'], ['🔊', 'Speaking'], ['✍️', 'Sentence 2…']], links: ['0.2 s', 'meanwhile'] } },
-                { title: 'Emotion without changing her voice', text: 'The brain drops little tags into its reply. They become pauses, breaths and laughs, while her voice stays the same person.', visual: { type: 'tags', text: 'Oh, [laugh] that’s amazing! I… [pause] honestly didn’t see that coming. [breath] Tell me more!' } },
+                { title: 'Speaks before finishing thinking', text: 'The first audio arrives about 0.2 seconds after the brain finishes its first clause, while the rest of the reply is still being written.', visual: { type: 'flow', nodes: [['✍️', 'Sentence 1'], ['🔊', 'Speaking'], ['✍️', 'Sentence 2…']], links: ['0.2 s', 'meanwhile'] } },
+                { title: 'Emotion without changing voice', text: 'The brain drops little tags into its reply. They become pauses, breaths and laughs, while the voice stays consistent.', visual: { type: 'tags', text: 'Oh, [laugh] that’s amazing! I… [pause] honestly didn’t see that coming. [breath] Tell me more!' } },
             ],
         },
     ];
@@ -1147,7 +1147,7 @@
         },
 
         tags(v) {
-            const MEANING = { pause: '⏸ a beat of silence', laugh: '😄 a laugh, in her voice', breath: '💨 a breath', sigh: '😮‍💨 a sigh', stutter: '〰 a stutter' };
+            const MEANING = { pause: '⏸ a beat of silence', laugh: '😄 a laugh, in the same voice', breath: '💨 a breath', sigh: '😮‍💨 a sigh', stutter: '〰 a stutter' };
             const tokens = [];
             const line = el('div', { class: 'jz-tagline' });
             for (const part of v.text.split(/(\[[a-z]+\])/)) {

@@ -49,6 +49,8 @@ object OverlayVoiceController {
 
     private var appContext: Context? = null
     private var recognizer: SpeechRecognizer? = null
+    private val smartRecorder = SmartVoiceRecorder()
+    private var transcribeJob: Job? = null
     private var audioPlayer: PcmAudioPlayer? = null
     private var streamJob: Job? = null
     private var lastPartial = ""
@@ -88,7 +90,7 @@ object OverlayVoiceController {
                             stopPlaybackAndStreamLocked()
                             enterStandbyLocked(ctx, "Stopped · tap to speak")
                         }
-                        isListening && lastPartial.isNotBlank() -> finishListeningEarly(ctx)
+                        isListening && (smartRecorder.isRecording || lastPartial.isNotBlank()) -> finishListeningEarly(ctx)
                         isListening -> {
                             stopRecognizerLocked()
                             isListening = false
@@ -207,6 +209,11 @@ object OverlayVoiceController {
     }
 
     private fun finishListeningEarly(ctx: Context) {
+        if (smartRecorder.isRecording) {
+            AgentUiBus.update(AgentVisualState.THINKING, "Transcribing...")
+            smartRecorder.stopAndFinalize()
+            return
+        }
         val pending = lastPartial.trim()
         stopRecognizerLocked()
         isListening = false
@@ -234,6 +241,50 @@ object OverlayVoiceController {
         AgentUiBus.update(AgentVisualState.LISTENING, "Listening...")
         AgentUiBus.updatePartial("")
 
+        smartRecorder.start(
+            onLevel = { lvl ->
+                if (active && isListening) AgentUiBus.updateVoiceLevel(lvl)
+            },
+            onHearingSpeech = {
+                if (active && isListening) {
+                    AgentUiBus.update(AgentVisualState.LISTENING, "Hearing voice...")
+                }
+            },
+            onFinished = { wavBytes ->
+                AgentUiBus.updateVoiceLevel(0f)
+                if (!active) return@start
+                isListening = false
+                if (wavBytes == null || wavBytes.isEmpty()) {
+                    enterStandbyLocked(ctx, "Tap to speak · ✕ to close")
+                    return@start
+                }
+                AgentUiBus.update(AgentVisualState.THINKING, "Transcribing...")
+                transcribeJob = scope.launch {
+                    val res = KakiClient.transcribeAudio(Prefs(ctx).serverUrl, wavBytes)
+                    transcribeJob = null
+                    if (!active) return@launch
+                    val text = res.getOrNull()?.trim().orEmpty()
+                    if (res.isFailure) {
+                        enterStandbyLocked(ctx, "Transcribe failed · tap to retry")
+                    } else if (text.isEmpty() || isLikelySelfEcho(text)) {
+                        enterStandbyLocked(ctx, "Tap to speak · ✕ to close")
+                    } else if (isBareWakePhrase(ctx, text) && bareWakeRetries < 1) {
+                        bareWakeRetries++
+                        startListeningLocked(ctx)
+                    } else {
+                        lastUserWasGoodbye = isGoodbyePhrase(text)
+                        followUpCount = 0
+                        sendPromptLocked(ctx, text)
+                    }
+                }
+            },
+            onInitFailed = {
+                startFallbackRecognizerLocked(ctx)
+            },
+        )
+    }
+
+    private fun startFallbackRecognizerLocked(ctx: Context) {
         try {
             val sr = SpeechRecognizer.createSpeechRecognizer(ctx)
             sr.setRecognitionListener(createListener(ctx))
@@ -247,6 +298,14 @@ object OverlayVoiceController {
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    putExtra(
+                        RecognizerIntent.EXTRA_BIASING_STRINGS,
+                        arrayListOf(
+                            "podman", "sudo", "passwordless", "backend", "frontend",
+                            "dashboard.js", "xdotool", "Tailscale", "Playwright",
+                            "GitHub", "APK", "Kaki", "jasmine",
+                        ),
+                    )
                     putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
                     putExtra(
                         RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH,
@@ -451,6 +510,9 @@ object OverlayVoiceController {
     }
 
     private fun stopRecognizerLocked() {
+        transcribeJob?.cancel()
+        transcribeJob = null
+        smartRecorder.cancel()
         try {
             recognizer?.stopListening()
             recognizer?.cancel()
