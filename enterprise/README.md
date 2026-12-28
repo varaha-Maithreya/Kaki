@@ -7,7 +7,7 @@ imported unless the CRM brain is selected.
 
 Per-person isolation (`core/people.py`, `core/person_scope.py`, `core/people_routes.py`) is *not* here.
 It stays in the core because it is a safety requirement wherever memories live; see "Multiple people"
-in the main [README](../README.md).
+in [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md#multiple-people-customer-service).
 
 ## What is in it
 

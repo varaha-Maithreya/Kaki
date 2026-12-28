@@ -23,7 +23,7 @@ jobs:
       - name: Install lightweight CPU dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install fastapi uvicorn pydantic requests numpy PyJWT gTTS av httpx pytest
+          pip install fastapi uvicorn pydantic requests numpy PyJWT gTTS av httpx cryptography python-dateutil python-multipart pytest
 
       - name: Run unit tests
         run: pytest tests -q
