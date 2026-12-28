@@ -543,7 +543,7 @@ async def phone_result(cmd_id: str, req: PhoneResultRequest):
     return {"ok": found}
 
 
-@app.get("/download/kaki-agent.apk")
+@app.api_route("/download/kaki-agent.apk", methods=["GET", "HEAD"])
 async def download_apk():
     apk_path = os.path.join(
         os.path.dirname(os.path.abspath(__file__)),
@@ -555,6 +555,7 @@ async def download_apk():
         apk_path,
         media_type="application/vnd.android.package-archive",
         filename="kaki-agent.apk",
+        headers={"Cache-Control": "no-store"},
     )
 
 
