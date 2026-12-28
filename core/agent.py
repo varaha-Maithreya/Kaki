@@ -60,6 +60,8 @@ def _friendly_tool_status(name: str, args: dict) -> str:
         return "Editing own source..."
     if name == "self_run_tests":
         return "Running self-tests..."
+    if name.startswith("agenos_"):
+        return "Calling AgenOS v2.0..."
     return f"Using {name}..."
 
 MAX_ROUNDS = 12            # tool round-trips per turn before the model must answer in words
@@ -95,6 +97,11 @@ _SKILL_KW = re.compile(
     r"\b(remind|reminder|reminders|schedule|cron|skill|skills|automate|automation|python|script|code|"
     r"tool|tools|build|create a tool|make a tool|feature|self|source|source code|codebase|modify|edit|"
     r"patch|upgrade|improve yourself|modify yourself|kaki|repo|repository|git|pytest|test|tests)\b",
+    re.I,
+)
+_AGENOS_KW = re.compile(
+    r"\b(agenos|canvas|spatial|vectorfs|realm|gate|quantum|pqc|wasm|atomic|snapshot|rollback|"
+    r"node|nodes|dissolve|horizon|guardian|ml-kem|ml-dsa|blake3)\b",
     re.I,
 )
 _ACTION_FOLLOWUP_KW = re.compile(
@@ -160,6 +167,8 @@ def select_tool_names(
         _add_prefix("reminder_", "skills_", "skill_", "self_")
         if "run_python_task" in available:
             chosen.add("run_python_task")
+    if any(t.startswith("agenos_") for t in lt) or _AGENOS_KW.search(txt):
+        _add_prefix("agenos_")
 
     if not chosen and _ACTION_FOLLOWUP_KW.search(txt):
         for g in _GATEWAY_TOOLS:

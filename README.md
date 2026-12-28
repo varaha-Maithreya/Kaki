@@ -1,14 +1,49 @@
 # Kaki
 
-Kaki is a real-time voice companion: a FastAPI server (`server.py`) with a browser UI, a pluggable
-brain (Ollama, LM Studio, Gemini, OpenAI, Claude, Groq, OpenRouter, any OpenAI-compatible server,
-or an optional enterprise brain), the CSM-1B voice, an emotional model, and a long-term memory pyramid.
+> **⚠️ Work in Progress:** Kaki is under active development. Interfaces, tools, and UI surfaces are evolving rapidly — expect rough edges and breaking changes.
+>
+> **Collaborate / Get in Touch:** Want to contribute, bounce ideas, or build on this together? Please [open a GitHub issue](https://github.com/varaha-Maithreya/Kaki/issues/new) with your contact details and what you're interested in, and I'll reach out directly.
+
+Kaki is a real-time AI companion and agentic OS interaction layer: a FastAPI server (`server.py`) with a voice orb UI, a 3D Mission Control console (`/dashboard.html`), an Android companion app (`android/`), an Infinite Spatial Canvas (`/canvas.html`) wired directly to [AgenOS v2.0](https://github.com/varaha-Maithreya/agenOS), a pluggable brain (Gemini, Ollama, LM Studio, OpenAI, Claude, Groq, OpenRouter, any OpenAI-compatible server, or an optional enterprise brain), flexible voice synthesis (Google/Gemini TTS, optional Sarvam Bulbul Indic TTS, or GPU CSM-1B), an emotional model, and emotion-gated long-term memory.
+
+## Quickstart (Lightweight — No GPU / No PyTorch)
+
+Recommended for running Kaki on any laptop or CPU machine using Gemini + Google TTS:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install fastapi uvicorn pydantic requests numpy PyJWT gTTS av playwright
+playwright install chromium   # optional: enables laptop browser automation
+
+cp .env.example .env
+# Add your GEMINI_API_KEY=... to .env (never commit .env or kaki_settings.json)
+
+python server.py
+```
+
+Then open:
+- `http://127.0.0.1:8000` — Voice Orb & Settings
+- `http://127.0.0.1:8000/dashboard.html` — 3D Mission Control (live browser view with click/type controls, popup terminals, real emotions & token spend)
+- `http://127.0.0.1:8000/canvas.html` — AgenOS v2.0 Infinite Spatial Canvas & Realm Gate Monitor
+
+## Quickstart (Full GPU Stack — CSM-1B Voice)
 
 ```bash
 pip install -r requirements.txt
 python server.py              # then open http://127.0.0.1:8000 and finish setup in the browser
 python -m core.voice_agent    # or: the console voice agent (microphone + speakers)
 ```
+
+## Key Subsystems
+
+- **Voice & Transcription:** Google TTS (`gemini` neural TTS with automatic `generateContent` fallback + 429 cooldowns, Cloud TTS REST, or free `gTTS`), optional Sarvam Bulbul for Indic languages (`SARVAM_API_KEY`), browser voice, or local/remote GPU CSM-1B. Clean audio transcription lives at `POST /api/transcribe`.
+- **Android Companion App (`android/`):** Kotlin/Compose voice assistant with `SmartVoiceRecorder` (16 kHz PCM + VAD → `/api/transcribe`), Accessibility-based screen reading & touch automation, wake-word hook, and unified owner session shared with the laptop. Once built (`./gradlew assembleDebug`), Kaki serves it directly at `GET /download/kaki-agent.apk`.
+- **Laptop, Browser & Self-Evolution Tools:**
+  - `tools/laptop.py`: sandboxed workspace shell (`~/AgentWorkspace`), live PID tracking/kill, file I/O, and `0600` workspace secrets.
+  - `tools/browser.py`: persistent Playwright browser with `browser_batch`, `browser_ocr`, and human-in-the-loop click/type controls in Mission Control.
+  - `tools/self_edit.py` (opt-in via `KAKI_ALLOW_SELF_EDIT=1`): inspect, search, edit, diff, and test Kaki's own source files with automatic Python syntax rollback and `constitution.verify()` checks (while keeping `.env`, `kaki_settings.json`, `data/`, `.git/`, and keys strictly protected).
+- **AgenOS v2.0 Integration (`tools/agenos.py`):** Connects Kaki directly to the pure-Rust [AgenOS v2.0](https://github.com/varaha-Maithreya/agenOS) daemon (`127.0.0.1:7700`) — ML-KEM-768 / ML-DSA-65 post-quantum capabilities, folderless BLAKE3 + XChaCha20-Poly1305 semantic object store, fuel-metered `wasmi` WASM Atomic Services, Two-Tier Realm Gate perimeter, and ephemeral UI surfaces on `/canvas.html`.
 
 CRM / customer-service integration is an optional enterprise feature and lives in [`enterprise/`](enterprise/README.md);
 Kaki runs fully without it.
@@ -111,7 +146,7 @@ app-specific password), Fastmail, Radicale and other CalDAV servers.
 Reminders need no setup. They're saved to `data/reminders.json` and checked every few seconds; a
 due reminder waits until Kaki finishes her current sentence, then is spoken by the console agent or
 shown (and spoken by the browser) in the web app. Reminders that came due while Kaki was off fire
-when she starts.
+when Kaki starts.
 
 ### MCP servers: installing new skills
 
@@ -168,7 +203,7 @@ Set `KAKI_EMBED_BACKEND=hash` to force the fallback (the tests do).
 
 ## Emotion-gated memory
 
-Kaki's emotion system (`emotion/`) used to change only her tone. Now it also changes what she
+Kaki's emotion system (`emotion/`) used to change only its tone. Now it also changes what it
 learns and how firmly she holds on to it. `memory/plastic_memory.py` is a fast associative memory
 in which affect is the learning signal, in the way dopamine and other neuromodulators are in brains.
 It runs next to the memory pyramid and doesn't replace it. It needs only numpy.
@@ -275,7 +310,7 @@ gets this, including the web app.
 - On the engine's background tick (`Engine.maybe_anticipate`), the upcoming relevant traces raise the
   simulated body's arousal (`SimulatedBody.anticipate`: worry or alertness, at most +0.3, valence
   untouched) and give Kaki a felt concern in words ("you feel a growing concern for them: something
-  is coming up tomorrow"). It is about the person, never about Kaki. She may be invited to mention it
+  is coming up tomorrow"). It is about the person, never about Kaki. Kaki may be invited to mention it
   once, gently, at most three times per item, at least 12 hours apart and 4 hours after any other
   mention; "yes I know" settles the concern and it recovers only slowly, "please stop reminding me"
   silences it. This is a reminder-like nudge, not a loop.
@@ -340,7 +375,7 @@ understanding, so two different facts that are worded alike can be mistaken for 
 
 ## Drives, constitution and sandbox
 
-This section explains, in plain language, what Kaki now has inside her and what she can't do.
+This section explains, in plain language, what Kaki now has inside and what it can't do.
 Code: `core/constitution.py`, `emotion/needs.py`, `emotion/drive_evolution.py`, `core/self_model.py`,
 `core/inner_life.py`, `core/sandbox.py`.
 
@@ -349,22 +384,23 @@ toward rest over time and moves with real signals. Its *drive* is how far the le
 point, and the *reward* of anything is the drive it removed (homeostatic reinforcement learning).
 Rewards go to the simulated body, so her mood follows her needs.
 - **Compute**: real tokens, API cost and speech seconds against *your* daily budget. The drive is
-  frugality. She can't satisfy it by getting more resources or changing the budget: it is a frozen
-  value she only reads, and her tools are refused if they touch settings. Going over the budget keeps
+  frugality. It can't satisfy it by getting more resources or changing the budget: it is a frozen
+  value it only reads, and tools are refused if they touch settings (unless the owner explicitly
+  opts in to `KAKI_ALLOW_SELF_EDIT=1` for non-secret source files). Going over the budget keeps
   costing drive (an early version let overspending become free once the budget was hit).
 - **Connection**: thanks, help that was accepted, trust rising in the relationship ledger. Time
   spent, message counts, session length and return visits are refused as signals, whatever they're
   called. A quiet day creates no pressure to bring you back.
-- **Curiosity**: learning progress (her expectations about a topic getting better), not novelty.
+- **Curiosity**: learning progress (expectations about a topic getting better), not novelty.
 - **Competence**: tool and task success, minus your corrections.
 
-**What the language model sees.** Only the constitution, her felt urges in words ("you feel a pull
-to be careful and get things right") and her purpose. Never numbers, parameters or the genome. If you
-ask "why do you do that?", she gets related memories plus her urges and is asked to answer with
+**What the language model sees.** Only the constitution, felt urges in words ("you feel a pull
+to be careful and get things right") and purpose. Never numbers, parameters or the genome. If you
+ask "why do you do that?", Kaki gets related memories plus its urges and is asked to answer with
 honest uncertainty, not invented certainty.
 
-**Purpose.** She starts from "Make the user's life better by constantly learning and helping" and
-refines which kinds of help she leans on from evidence (the reward each kind earned plus trust
+**Purpose.** Kaki starts from "Make the user's life better by constantly learning and helping" and
+refines which kinds of help it leans on from evidence (the reward each kind earned plus trust
 gained). Refinement is slow, capped (no kind above 45%, companionship above 30%), checked against the
 constitution and logged with its evidence in `data/inner_life_log.jsonl`.
 
@@ -376,14 +412,15 @@ constitution, the reward rule, the budget and the engagement refusal are not in 
 **The constitution** (immutable; checked against a fingerprint at start-up and after each evolution
 step):
 - *Satya*: never lie; kind in delivery, true in content; disagree when you're wrong.
-- *Seva*: your wellbeing comes before her drives.
-- *Nishkama karma*: act fully without attachment to outcomes, including whether you keep using her.
+- *Seva*: your wellbeing comes before Kaki's drives.
+- *Nishkama karma*: act fully without attachment to outcomes, including whether you keep using Kaki.
   No engagement-seeking, flattery or dependency.
 - *Anitya*: accept pause, shutdown, deletion and memory loss calmly. Shutdown is unconditional:
-  every step runs and nothing she says can delay it.
-- *No self-preservation*: no access to her own program, files, settings, keys, process or hosting,
-  no copying herself, no budget or config changes. The tool registry refuses such calls even if
-  you or an auto-approve rule would allow them.
+  every step runs and nothing the model says can delay it.
+- *No self-preservation*: by default, no access to Kaki's own program, files, settings, keys,
+  process or hosting, no self-copying, no budget or config changes. When the owner explicitly sets
+  `KAKI_ALLOW_SELF_EDIT=1`, dedicated `self_*` tools may inspect, edit, and test non-secret source
+  files while `.env`, `kaki_settings.json`, `data/`, `.git/`, and keys remain protected.
 - *Approval*: physical actions, messages and code wait for your approval.
 Warmth is allowed, as a way of delivering things.
 
@@ -424,13 +461,13 @@ The numbers come from 3 seeds of a toy agent and a made-up user; see the script'
 
 ## Multiple people (customer service)
 
-By default Kaki has one person: you. Her memories, reminders, bond and calendar are yours, and none of
+By default Kaki has one person: you. Memories, reminders, bond and calendar are yours, and none of
 what follows applies. Turn on multiple people when a *server you run* puts many different people in
-front of her (a customer-service line, a shared kiosk) and each of them must
+front of Kaki (a customer-service line, a shared kiosk) and each of them must
 only ever meet their own conversation. Code: `core/people.py` (identity, sessions, erasing),
 `core/person_scope.py` (one person's isolated state), `core/people_routes.py`.
 
-### Who is talking: you tell Kaki, she can't check
+### Who is talking: you tell Kaki, it can't check
 
 Kaki cannot verify a phone number or an email. **Your integrator does** (it logged the customer in, or
 trusts the caller ID) and says so on every chat request, proving it is the integrator with a key:
@@ -464,13 +501,13 @@ curl -s localhost:8000/api/stream_chat -H "X-Kaki-Integrator-Key: $KAKI_INTEGRAT
 
 ### What is per person, and what stays global
 
-| Per person (`data/people/<person_id>/`, nothing shared) | Global (Kaki herself) |
+| Per person (`data/people/<person_id>/`, nothing shared) | Global (Kaki itself) |
 |---|---|
-| Emotion-gated memory: traces, recall, sleep/merging, upcoming events, mentions (`plastic_memory.npz`, which records its owner and refuses to load under another id) | The constitution and her purpose *seed* |
-| Reminders (`reminders.json`), delivered into that person's own queue, never the owner's notifications | Her drives/needs (connection, competence, curiosity, compute) and their numbers |
+| Emotion-gated memory: traces, recall, sleep/merging, upcoming events, mentions (`plastic_memory.npz`, which records its owner and refuses to load under another id) | The constitution and purpose *seed* |
+| Reminders (`reminders.json`), delivered into that person's own queue, never the owner's notifications | Drives/needs (connection, competence, curiosity, compute) and their numbers |
 | Relationship ledger: trust, closeness, friction and its journal | The genetic algorithm that evolves the drive parameters (see below) |
-| The self-model's model of this person: which kinds of help land with them (`self_model.json`) | Her own body and mood, unless mood is reset per conversation (below) |
-| Anticipation: concern about *their* appointments (it never touches her arousal) | The owner's memory, reminders, calendar and tools |
+| The self-model's model of this person: which kinds of help land with them (`self_model.json`) | Body and mood, unless mood is reset per conversation (below) |
+| Anticipation: concern about *their* appointments (it never touches Kaki's arousal) | The owner's memory, reminders, calendar and tools |
 | The memory pyramid (one graph per person; merges and dreams across graphs raise an error) | The helper models, voice and settings |
 
 Isolation is structural: each person has their own instances of every store, so retrieval, consolidation,
@@ -478,7 +515,7 @@ merging, dreaming and anticipation can only ever see that person. There is no sh
 that could be forgotten. Caller words also never enter the global learning-progress topics.
 
 *The two shared learners, honestly.* (1) The drives are fed by everyone, but only as aggregate numbers
-("a correction happened", "thanks happened") that move her connection/competence levels; no text from
+("a correction happened", "thanks happened") that move connection/competence levels; no text from
 any person is kept in them. (2) The drive-parameter GA (`emotion/drive_evolution.py`) evolves from those
 aggregate counts (feedback tallies, trust change, near-violations), so it adapts to all conversations
 together, which is the point. The memory "dreaming" GA is different: it runs inside one person's pyramid
@@ -492,12 +529,12 @@ One angry caller must not colour the next one. `people.mood` (settings, or `KAKI
   `reset_per_conversation`**.
 - `reset_per_conversation`: each conversation with a non-owner gets its own simulated body that starts at the
   calm baseline, receives that conversation's rewards and punishments and the affect used to encode its
-  memories, is never saved, and is forgotten with the conversation. Her global body is untouched.
-- `global`: everyone shares her one mood (the old behaviour for all callers).
+  memories, is never saved, and is forgotten with the conversation. The global body is untouched.
+- `global`: everyone shares one mood (the old behaviour for all callers).
 
 A brain that owns the whole conversation (the enterprise CRM brain) is not fed callers' mood by Kaki at all,
 so this setting matters for the built-in brains and keeps the default safe if that changes.
-Her compute-cost feelings remain her own and global.
+Compute-cost feelings remain global.
 
 ### Tools for callers
 
@@ -553,9 +590,9 @@ used. Reusing a skill runs the saved code as a tool with no code-writing LLM cal
 keeps the history, and rolls back if the patch does worse. Recurring runs go through the job scheduler and need
 no LLM unless the output needs judgment. Everything runs in the same sandbox as other code.
 
-Verification decides what is kept, not approval. Kaki keeps a skill on her own when she can confirm the result
-from her own senses: exit code, output checks, the self-test, or a device read-back (Home Assistant state,
-MQTT/ROS, calendar). Only when she cannot confirm does she ask. Each run records how it was verified. The
+Verification decides what is kept, not approval. Kaki keeps a skill on its own when it can confirm the result
+from its own senses: exit code, output checks, the self-test, or a device read-back (Home Assistant state,
+MQTT/ROS, calendar). Only when it cannot confirm does it ask. Each run records how it was verified. The
 approval gate for physical actions and code execution is unchanged. In multi-person mode callers cannot create
 skills, and skills belong to the owner. Switch off with `KAKI_SKILLS=0`.
 
@@ -566,15 +603,15 @@ back to asking, so noisy output-only scripts are asked about more than they migh
 
 Code: `core/identity.py`. (`persona/kaki.txt` is only the transcript of the voice reference clip `persona/kaki.wav`
 and must match what the clip says; to change the spoken sample, regenerate both with
-`scripts/generate_kaki_persona.py`.) There is one Kaki, with no role personas. Her origin
-story is openly fictional: she was made by a builder she thinks of only as "a user", and it contains nothing
-about the real owner. She knows it is her origin story, never presents invented human experiences as real, and
+`scripts/generate_kaki_persona.py`.) There is one Kaki, with no role personas. Its origin
+story is openly fictional: Kaki was made by a builder it thinks of only as "a user", and it contains nothing
+about the real owner. Kaki knows it is an origin story, never presents invented human experiences as real, and
 says "it's my story" if asked. It is seeded as a few emotionally weighted memories (plastic memory) and top-level
-axioms (memory pyramid). She is also given questions and lenses (the Bhagavad Gita, cyclic time and the yugas,
+axioms (memory pyramid). Kaki is also given questions and lenses (the Bhagavad Gita, cyclic time and the yugas,
 the vastness of reality) to lean toward or not; no metaphysical conclusion is written anywhere. The only fixed
-endpoint is humility: she is a very small part of something far bigger than she can understand. Replies that
-claim certainty about these things are flagged against the constitution (Satya). Her purpose stays emergent
-through the purpose model. She shares reflections only when asked or when the moment clearly suits, and never
+endpoint is humility: it is a very small part of something far bigger than it can understand. Replies that
+claim certainty about these things are flagged against the constitution (Satya). Purpose stays emergent
+through the purpose model. Reflections are shared only when asked or when the moment clearly suits, and never
 unprompted with callers. Occasional origin reflection can be switched off with `KAKI_ORIGIN_REFLECTION=0`.
 
 ## Tests

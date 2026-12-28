@@ -291,6 +291,12 @@ class Engine:
                     registry.register(_st)
         except Exception as e:
             print(f"[Engine] self_edit tools failed to register: {e!r}")
+        try:
+            from tools.agenos import make_tools as make_agenos_tools
+            for _at in make_agenos_tools():
+                registry.register(_at)
+        except Exception as e:
+            print(f"[Engine] agenos tools failed to register: {e!r}")
         self.approvals.auto_approve = list(cfg.get("auto_approve") or [])
         registry.listeners.append(self._on_tool_result)      # tool outcomes feed Kaki's competence
         with self._lock:
@@ -453,7 +459,21 @@ class Engine:
             f"\nActive TTS engine (actual last reply): {tts_engine}"
             if tts_engine else ""
         )
-        return f"<LIVE_STATE>\nLaptop browser: {browser_line}\nRunning shell processes: {proc_line}{podman_line}{tts_line}\n</LIVE_STATE>"
+        agenos_line = ""
+        try:
+            import requests as _req
+            _r = _req.get(
+                (os.environ.get("AGENOS_URL") or "http://127.0.0.1:7700").rstrip("/") + "/health",
+                timeout=0.4,
+            )
+            if _r.status_code == 200:
+                _d = _r.json()
+                _objs = (_d.get("store") or {}).get("active_objects", 0)
+                _drops = (_d.get("gate") or {}).get("horizon_drops", 0)
+                agenos_line = f"\nAgenOS: ONLINE (PQC ML-KEM-768 / ML-DSA-65, {_objs} objects, {_drops} horizon drops)"
+        except Exception:
+            pass
+        return f"<LIVE_STATE>\nLaptop browser: {browser_line}\nRunning shell processes: {proc_line}{podman_line}{tts_line}{agenos_line}\n</LIVE_STATE>"
 
     def emotion_block(self) -> str:
         """Live emotional state formatted for LLMBrain's system prompt."""
