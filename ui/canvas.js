@@ -535,7 +535,7 @@
   });
 
   async function simulateGate(kind) {
-    const srcMap = { bot: "scanner-45.82.x", peer: "sais-s25.tailnet", threat: "untrusted-payload" };
+    const srcMap = { bot: "scanner-45.82.x", peer: "trusted-peer.mesh", threat: "untrusted-payload" };
     const r = await fetch("/api/agenos/gate/simulate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
