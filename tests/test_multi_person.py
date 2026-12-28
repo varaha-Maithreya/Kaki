@@ -46,7 +46,7 @@ class Rig:
         self.brain = LLMBrain(CFG, toolbox=e.toolbox, memory=e.memory_hook,
                               inner=(lambda: self.il) if self.il else None, people=e.people)
 
-        def fake(cfg, messages, registry, gate=None, cancel=None, max_rounds=3, on_result=None):
+        def fake(cfg, messages, registry, gate=None, cancel=None, max_rounds=3, on_result=None, tool_filter=None):
             text = "\n".join(str(m.get("content")) for m in messages)
             self._tls.last = text
             self.prompts.append((self.session, text))
@@ -379,7 +379,7 @@ def test_an_unconfigured_people_manager_leaves_brains_as_before(people_env, monk
     brain = LLMBrain(CFG)                                                          # no people argument at all
     seen = []
 
-    def fake(cfg, messages, registry, gate=None, cancel=None, max_rounds=3, on_result=None):
+    def fake(cfg, messages, registry, gate=None, cancel=None, max_rounds=3, on_result=None, tool_filter=None):
         seen.append(messages)
         yield "hi"
     monkeypatch.setattr("core.agent.stream_with_tools", fake)
