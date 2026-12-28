@@ -635,6 +635,43 @@ class LaptopBrowser:
 
         return self._run(_op, timeout=25.0)
 
+    def human_click(self, x: float, y: float) -> dict:
+        px = max(0.0, min(1280.0, float(x)))
+        py = max(0.0, min(800.0, float(y)))
+
+        def _op(state):
+            if state.get("page") is None:
+                raise ToolError("No page is open.")
+            page = self._ensure_page(state)
+            page.mouse.click(px, py)
+            page.wait_for_timeout(350)
+            self._capture_frame(page, action=f"human click ({int(px)},{int(py)})")
+            with self._frame_lock:
+                return dict(self._last_meta)
+
+        return self._run(_op, timeout=15.0)
+
+    def human_type(self, text: str = "", submit: bool = False, key: str = "") -> dict:
+        allowed_keys = ("Enter", "Backspace", "Tab", "Escape", "ArrowDown", "ArrowUp", "Space")
+        press_key = str(key or "").strip()
+
+        def _op(state):
+            if state.get("page") is None:
+                raise ToolError("No page is open.")
+            page = self._ensure_page(state)
+            if text:
+                page.keyboard.type(str(text))
+            if press_key in allowed_keys:
+                page.keyboard.press(press_key)
+            elif submit:
+                page.keyboard.press("Enter")
+            page.wait_for_timeout(350)
+            self._capture_frame(page, action="human input")
+            with self._frame_lock:
+                return dict(self._last_meta)
+
+        return self._run(_op, timeout=15.0)
+
     def close(self) -> str:
         with self._lock:
             thread = self._thread

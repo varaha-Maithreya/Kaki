@@ -353,3 +353,146 @@ def test_deterministic_tool_router_snapshot_pruning_and_compact_prompt():
     assert len(awareness) < 2200, f"Prompt too long: {len(awareness)} chars"
     assert "browser_batch" in awareness
     assert "EMOTIONAL_MEMORY" in awareness
+
+
+def test_router_jobs_search_tool_keywords():
+    from core.agent import select_tool_names
+
+    avail = {
+        "browser_open", "browser_read", "browser_batch", "browser_click",
+        "phone_open_app", "phone_read_screen", "phone_tap",
+        "laptop_shell", "laptop_processes_list", "workspace_secret_set",
+        "reminder_add", "run_python_task", "skills_keep", "skills_list",
+        "self_list_files", "self_read_file", "self_edit_file", "self_write_file",
+        "self_git_diff", "self_run_tests",
+    }
+
+    assert select_tool_names("hey jasmine", avail, live_state="Laptop browser: closed") == set()
+
+    jobs = select_tool_names(
+        "check for perception engineering related jobs",
+        avail,
+        live_state="Laptop browser: closed",
+    )
+    assert "browser_open" in jobs
+
+    tool_build = select_tool_names(
+        "create a tool to scrape jobs",
+        avail,
+        live_state="Laptop browser: closed",
+    )
+    assert "run_python_task" in tool_build
+    assert "skills_keep" in tool_build
+    assert "self_list_files" in tool_build
+    assert "browser_open" in tool_build
+
+
+def test_self_edit_tools_and_constitution_guard(monkeypatch):
+    from core import constitution
+    from core.llm import ToolCall
+    from tools.registry import ApprovalGate, Tool, ToolRegistry
+    from tools.self_edit import make_tools
+
+    reg = ToolRegistry()
+    for t in make_tools():
+        reg.register(t)
+    reg.register(Tool("poke", "non-self tool", lambda a: "ok", requires_approval=False))
+    gate = ApprovalGate(confirm=lambda n, s: True, auto_approve=["self_*"])
+
+    # Off by default: even self_read_file is refused by constitution
+    monkeypatch.delenv("KAKI_ALLOW_SELF_EDIT", raising=False)
+    r_off = reg.execute(ToolCall("0", "self_read_file", {"path": "core/agent.py"}), gate)
+    assert not r_off.ok and r_off.denied
+
+    # Opted in: non-secret source edits work, syntax errors roll back, secrets/constitution stay blocked
+    monkeypatch.setenv("KAKI_ALLOW_SELF_EDIT", "1")
+    tmp_rel = "_tmp_self_edit_probe.py"
+    tmp_abs = os.path.join(constitution._ROOT, tmp_rel)
+    try:
+        r_list = reg.execute(ToolCall("1", "self_list_files", {"subdir": "core", "pattern": "agent.py"}), gate)
+        assert r_list.ok and "core/agent.py" in r_list.content
+
+        r_read = reg.execute(ToolCall("2", "self_read_file", {"path": "core/agent.py", "start_line": 1, "end_line": 10}), gate)
+        assert r_read.ok and "L1:" in r_read.content
+
+        r_write = reg.execute(
+            ToolCall("3", "self_write_file", {"path": tmp_rel, "content": "X = 1\n", "overwrite": True}),
+            gate,
+        )
+        assert r_write.ok and os.path.isfile(tmp_abs)
+
+        r_edit = reg.execute(
+            ToolCall("4", "self_edit_file", {"path": tmp_rel, "target": "X = 1", "replacement": "X = 2"}),
+            gate,
+        )
+        assert r_edit.ok
+        with open(tmp_abs, "r", encoding="utf-8") as f:
+            assert f.read() == "X = 2\n"
+
+        # Broken Python syntax rolls back automatically
+        r_bad_py = reg.execute(
+            ToolCall("5", "self_edit_file", {"path": tmp_rel, "target": "X = 2", "replacement": "def broken(:"}),
+            gate,
+        )
+        assert not r_bad_py.ok and "rolled back" in r_bad_py.content.lower()
+        with open(tmp_abs, "r", encoding="utf-8") as f:
+            assert f.read() == "X = 2\n"
+    finally:
+        if os.path.exists(tmp_abs):
+            os.remove(tmp_abs)
+
+    for forbidden in (".env", "kaki_settings.json", "data/plastic_memory.npz", ".git/HEAD", "core/constitution.py"):
+        r_forb = reg.execute(ToolCall("f", "self_read_file", {"path": forbidden}), gate)
+        assert not r_forb.ok and r_forb.denied, f"Expected {forbidden} to be denied"
+
+    # Non-self_* tools touching repo root remain strictly denied
+    r_poke = reg.execute(ToolCall("p", "poke", {"path": os.path.join(constitution._ROOT, "core", "agent.py")}), gate)
+    assert not r_poke.ok and r_poke.denied
+
+
+def test_mission_browser_click_and_type_routes(monkeypatch):
+    import asyncio
+    import json as json_mod
+    import core.mission_routes as mr
+    import server as server_mod
+    import tools.browser as browser_mod
+
+    paths = set()
+    for r in server_mod.app.routes:
+        if getattr(r, "path", ""):
+            paths.add(r.path)
+        orig = getattr(r, "original_router", None)
+        if orig is not None:
+            for sub in getattr(orig, "routes", ()):
+                if getattr(sub, "path", ""):
+                    paths.add(sub.path)
+    assert "/api/mission/browser/click" in paths
+    assert "/api/mission/browser/type" in paths
+
+    calls = []
+    monkeypatch.setattr(
+        browser_mod.laptop_browser,
+        "human_click",
+        lambda x, y: (calls.append(("click", x, y)) or {"open": True, "url": "https://example.com", "last_action": f"human click ({int(x)},{int(y)})"}),
+    )
+    monkeypatch.setattr(
+        browser_mod.laptop_browser,
+        "human_type",
+        lambda text="", submit=False, key="": (calls.append(("type", text, submit, key)) or {"open": True, "url": "https://example.com", "last_action": "human input"}),
+    )
+
+    class FakeReq:
+        def __init__(self, payload):
+            self._payload = payload
+
+        async def json(self):
+            return self._payload
+
+    res_click = asyncio.run(mr.mission_browser_click(FakeReq({"x": 320, "y": 240})))
+    assert res_click["ok"] is True
+    assert calls[0] == ("click", 320.0, 240.0)
+
+    res_type = asyncio.run(mr.mission_browser_type(FakeReq({"text": "123456", "submit": True, "key": ""})))
+    assert res_type["ok"] is True
+    assert calls[1] == ("type", "123456", True, "")
+    assert json_mod.dumps(res_type)

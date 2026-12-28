@@ -146,9 +146,15 @@
         <button id="btn-browser-close" class="tiny-btn danger" type="button">Close</button>
       </div>
     </div>
-    <div class="browser-stage">
-      <img id="browser-frame" alt="Live browser viewport" />
+    <div class="browser-stage" id="browser-stage">
+      <img id="browser-frame" alt="Live browser viewport" title="Click anywhere to interact directly with the live browser" />
     </div>
+    <form id="browser-type-form" class="browser-controls" autocomplete="off">
+      <input id="browser-type-input" type="text" placeholder="Click page above, then type here (manual login / OTP / verification)…" maxlength="500" />
+      <button class="tiny-btn" type="submit">Send</button>
+      <button id="btn-browser-enter" class="tiny-btn" type="button" title="Press Enter">Enter</button>
+      <button id="btn-browser-bs" class="tiny-btn" type="button" title="Press Backspace">⌫</button>
+    </form>
   </section>
 
   <!-- Dynamic Popup Terminal Stack (EMPTY until Kaki launches a shell command) -->

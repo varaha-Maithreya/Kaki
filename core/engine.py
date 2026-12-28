@@ -283,6 +283,14 @@ class Engine:
                 registry.register(_bt)
         except Exception as e:
             print(f"[Engine] browser tools failed to register: {e!r}")
+        try:
+            from core import constitution as _constitution
+            if _constitution.self_edit_enabled():
+                from tools.self_edit import make_tools as make_self_edit_tools
+                for _st in make_self_edit_tools():
+                    registry.register(_st)
+        except Exception as e:
+            print(f"[Engine] self_edit tools failed to register: {e!r}")
         self.approvals.auto_approve = list(cfg.get("auto_approve") or [])
         registry.listeners.append(self._on_tool_result)      # tool outcomes feed Kaki's competence
         with self._lock:

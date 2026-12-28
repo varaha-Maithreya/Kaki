@@ -465,8 +465,53 @@ html, body {
 .win-url { font-family: var(--mono); font-size: 11px; color: #cceeff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .win-actions { display: flex; align-items: center; gap: 5px; cursor: default; }
 .mini-badge { font-family: var(--mono); font-size: 10px; color: var(--emerald); }
-.browser-stage { width: 100%; aspect-ratio: 16 / 10; background: #02040a; display: flex; align-items: center; justify-content: center; }
-.browser-stage img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.browser-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  background: #02040a;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.browser-stage img { width: 100%; height: 100%; object-fit: contain; display: block; cursor: crosshair; }
+.click-ripple {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid var(--cyan);
+  box-shadow: 0 0 12px rgba(56, 242, 255, 0.8);
+  pointer-events: none;
+  transform: translate(-50%, -50%) scale(0.4);
+  animation: clickRipple 0.55s ease-out forwards;
+}
+@keyframes clickRipple {
+  0% { opacity: 1; transform: translate(-50%, -50%) scale(0.4); }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(2.1); }
+}
+.browser-controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 8px;
+  background: rgba(0, 20, 36, 0.82);
+  border-top: 1px solid var(--border-soft);
+}
+.browser-controls input {
+  flex: 1;
+  min-width: 0;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 4px 8px;
+  outline: none;
+}
+.browser-controls input:focus { border-color: var(--cyan); }
 
 /* Dynamic Popup Terminal Stack */
 .popup-stack {

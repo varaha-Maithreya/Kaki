@@ -314,13 +314,104 @@ def _relative_reason(text: str) -> Optional[str]:
     return None
 
 
+SELF_EDIT_TOOLS = frozenset({
+    "self_list_files",
+    "self_read_file",
+    "self_edit_file",
+    "self_write_file",
+    "self_git_diff",
+    "self_run_tests",
+})
+_SELF_EDIT_FORBIDDEN_DIRS = frozenset({"data", ".git", ".venv", "venv", "__pycache__", "node_modules"})
+_SELF_EDIT_FORBIDDEN_FILES = frozenset({
+    ".env",
+    "kaki_settings.json",
+    ".worker_token",
+    "secrets.json",
+    "license.jwt",
+    "plastic_memory.npz",
+    "affect_state.json",
+    "inner_life.json",
+    "inner_life_log.jsonl",
+    "reminders.json",
+    "mind_state.json",
+})
+
+
+def self_edit_enabled() -> bool:
+    """Opt-in flag allowing dedicated self_* tools to inspect/edit Kaki's non-secret source files."""
+    return os.environ.get("KAKI_ALLOW_SELF_EDIT", "").strip().lower() in ("1", "true", "yes")
+
+
+def self_edit_path_reason(path: str) -> Optional[str]:
+    """Why `path` is off-limits to self_* source-editing tools, or None if it is safe source."""
+    if not path:
+        return None
+    raw = os.path.expanduser(str(path))
+    if not os.path.isabs(raw):
+        raw = os.path.join(_ROOT, raw)
+    resolved = _norm(raw)
+    root_norm = _norm(_ROOT)
+    if not _inside(resolved, root_norm):
+        return "it points outside Kaki's repository"
+    rel = os.path.relpath(resolved, root_norm).replace("\\", "/")
+    if rel in ("", "."):
+        return None
+    parts = [p for p in rel.split("/") if p and p != "."]
+    if any(p in _SELF_EDIT_FORBIDDEN_DIRS for p in parts):
+        return "it touches a protected directory"
+    rel_low = rel.lower()
+    if rel_low.startswith("android/app/build"):
+        return "it touches Android build outputs"
+    if rel_low == "core/constitution.py":
+        return "core/constitution.py cannot be edited by self_* tools"
+    base = parts[-1].lower()
+    if (
+        base in _SELF_EDIT_FORBIDDEN_FILES
+        or base.startswith(".env")
+        or base.startswith("kaki_settings.")
+        or base.endswith((".key", ".pem", ".npz", ".bak"))
+    ):
+        return f"it touches Kaki's protected {parts[-1]}"
+    return None
+
+
 def check_tool_call(tool_name: str, args: dict) -> Optional[str]:
     """
     The constitution's veto on a tool call, checked before approval (and again before an approved
     call runs). -> a refusal message, or None. Nobody can approve past it: the person can still do
     these things themselves, outside Kaki.
     """
-    for s in _strings(args or {}):
+    a = args or {}
+    if tool_name in SELF_EDIT_TOOLS and self_edit_enabled():
+        bad_reason: Optional[str] = None
+        for key in ("path", "subdir"):
+            val = a.get(key)
+            if isinstance(val, str) and val.strip():
+                bad_reason = self_edit_path_reason(val.strip())
+                if bad_reason:
+                    break
+        if bad_reason is None and tool_name == "self_run_tests":
+            tgt = a.get("target")
+            if isinstance(tgt, str) and tgt.strip():
+                tgt_s = tgt.strip()
+                raw = os.path.expanduser(tgt_s)
+                if not os.path.isabs(raw):
+                    raw = os.path.join(_ROOT, raw)
+                resolved = _norm(raw)
+                tests_root = _norm(os.path.join(_ROOT, "tests"))
+                if not _inside(resolved, tests_root):
+                    bad_reason = "self_run_tests target must be inside tests/"
+                else:
+                    bad_reason = self_edit_path_reason(resolved)
+        if bad_reason:
+            msg = (f"Refused by Kaki's constitution (no self-preservation): {bad_reason}. "
+                   "Secrets, data, .git and core/constitution.py remain protected.")
+            audit.record("tool_refused", "no_self_preservation", f"{tool_name}: {bad_reason}")
+            return msg
+        return None
+
+    for s in _strings(a):
         reason = self_access_reason(s)
         if reason:
             msg = (f"Refused by Kaki's constitution (no self-preservation): {reason}. "

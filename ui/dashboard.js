@@ -1226,6 +1226,86 @@
     await fetch("/api/mission/browser/close", { method: "POST" });
     renderBrowserMeta({ open: false });
   });
+
+  // Human-in-the-loop click & type controls on live browser viewport
+  $("browser-frame").addEventListener("click", async (ev) => {
+    const img = $("browser-frame");
+    const rect = img.getBoundingClientRect();
+    const natW = img.naturalWidth || 1280;
+    const natH = img.naturalHeight || 800;
+    if (!rect.width || !rect.height) return;
+
+    // Account for object-fit: contain letterboxing
+    const scale = Math.min(rect.width / natW, rect.height / natH);
+    const drawW = natW * scale;
+    const drawH = natH * scale;
+    const offX = (rect.width - drawW) / 2;
+    const offY = (rect.height - drawH) / 2;
+    const relX = ev.clientX - rect.left - offX;
+    const relY = ev.clientY - rect.top - offY;
+    if (relX < 0 || relY < 0 || relX > drawW || relY > drawH) return;
+
+    const x = Math.round((relX / drawW) * 1280);
+    const y = Math.round((relY / drawH) * 800);
+
+    const stage = $("browser-stage");
+    if (stage) {
+      const sRect = stage.getBoundingClientRect();
+      const ripple = document.createElement("div");
+      ripple.className = "click-ripple";
+      ripple.style.left = `${ev.clientX - sRect.left}px`;
+      ripple.style.top = `${ev.clientY - sRect.top}px`;
+      stage.appendChild(ripple);
+      setTimeout(() => ripple.remove(), 600);
+    }
+
+    try {
+      const r = await fetch("/api/mission/browser/click", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ x, y }),
+      });
+      if (r.ok) {
+        const d = await r.json();
+        if (d.browser) {
+          $("browser-url").textContent = d.browser.url || $("browser-url").textContent;
+          $("browser-action").textContent = d.browser.last_action || `click (${x},${y})`;
+        }
+        refreshBrowserFrame(true);
+      }
+    } catch (_) {}
+  });
+
+  async function sendBrowserType(payload) {
+    try {
+      const r = await fetch("/api/mission/browser/type", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (r.ok) {
+        const d = await r.json();
+        if (d.browser) {
+          $("browser-url").textContent = d.browser.url || $("browser-url").textContent;
+          $("browser-action").textContent = d.browser.last_action || "human input";
+        }
+        refreshBrowserFrame(true);
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  $("browser-type-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const inp = $("browser-type-input");
+    const text = inp.value;
+    if (!text) return;
+    const ok = await sendBrowserType({ text, submit: false });
+    if (ok) inp.value = "";
+  });
+  $("btn-browser-enter").addEventListener("click", () => sendBrowserType({ text: "", key: "Enter" }));
+  $("btn-browser-bs").addEventListener("click", () => sendBrowserType({ text: "", key: "Backspace" }));
   $("btn-clear-feed").addEventListener("click", () => {
     $("activity-feed").innerHTML = `<div class="empty-inline">Waiting for live events…</div>`;
   });

@@ -245,6 +245,50 @@ async def mission_browser_close():
     return {"ok": True, "message": msg}
 
 
+@router.post("/browser/click")
+async def mission_browser_click(request: Request):
+    from tools.browser import laptop_browser
+    from tools.registry import ToolError
+
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON body")
+    if not isinstance(body, dict) or "x" not in body or "y" not in body:
+        raise HTTPException(status_code=400, detail="x and y coordinates are required")
+    try:
+        x = float(body["x"])
+        y = float(body["y"])
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="x and y must be numbers")
+    try:
+        meta = await asyncio.to_thread(laptop_browser.human_click, x, y)
+    except ToolError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "browser": meta}
+
+
+@router.post("/browser/type")
+async def mission_browser_type(request: Request):
+    from tools.browser import laptop_browser
+    from tools.registry import ToolError
+
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON body")
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="JSON object expected")
+    text = str(body.get("text") or "")
+    submit = bool(body.get("submit", False))
+    key = str(body.get("key") or "")
+    try:
+        meta = await asyncio.to_thread(laptop_browser.human_type, text, submit, key)
+    except ToolError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "browser": meta}
+
+
 @router.get("/terminals")
 def mission_terminals():
     from tools.laptop import laptop_processes
