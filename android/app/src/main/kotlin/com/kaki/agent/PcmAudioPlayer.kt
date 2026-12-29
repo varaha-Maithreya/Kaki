@@ -218,7 +218,7 @@ class PcmAudioPlayer(
     }
 
     companion object {
-        // ~300ms pre-buffer at 24 kHz mono 16-bit PCM eliminates startup clicks & Tailscale underruns.
-        private const val PREBUFFER_BYTES = 14400
+        // Local on-device Kokoro clauses arrive complete; play immediately with zero startup delay.
+        private const val PREBUFFER_BYTES = 0
     }
 }

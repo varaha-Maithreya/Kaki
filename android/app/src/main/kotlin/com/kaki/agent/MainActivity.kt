@@ -313,6 +313,25 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         },
+                        onTestKokoro = { callback ->
+                            scope.launch {
+                                val initRes = KakiVoiceStack.ensureInitialized(this@MainActivity)
+                                if (initRes.isFailure) {
+                                    callback("Init error: ${initRes.exceptionOrNull()?.message.orEmpty()}")
+                                    return@launch
+                                }
+                                voiceReadyState = true
+                                customKokoroState = KakiVoiceStack.isCustomKokoro
+                                val prosody = KakiVoiceStack.appraisalEngine.toKokoroProsody(
+                                    prefs.kokoroBaseSpeed,
+                                    prefs.kokoroSpeakerId,
+                                )
+                                KakiVoiceStack.kokoroTts.speakTestPhrase(prosody) { err ->
+                                    mainHandler.post { callback(err) }
+                                }
+                                callback("Playing local Kokoro audio (${KakiVoiceStack.kokoroTts.numSpeakers} voices)...")
+                            }
+                        },
                         onPreviewBubble = {
                             if (KakiAccessibilityService.isConnected) {
                                 FloatingBubbleController.showPreview(this)
@@ -584,7 +603,7 @@ class MainActivity : ComponentActivity() {
         setOrbVisual(OrbMode.LISTENING, "Listening...")
         KakiVoiceStack.duplexAudio.startListening(
             isAssistantSpeaking = {
-                isGenerating || KakiVoiceStack.audioPlayer.isPlaying
+                KakiVoiceStack.audioPlayer.isPlaying
             },
             bargeInEnabled = { prefs.bargeInEnabled },
             callbacks = object : DuplexAudioEngine.Callbacks {
@@ -670,7 +689,7 @@ class MainActivity : ComponentActivity() {
     private fun startPlaybackWatcher() {
         playbackWatchJob?.cancel()
         playbackWatchJob = kotlinx.coroutines.MainScope().launch {
-            while (isActive && (isGenerating || (KakiVoiceStack.ready && KakiVoiceStack.audioPlayer.isPlaying))) {
+            while (isActive && (isGenerating || (KakiVoiceStack.ready && (KakiVoiceStack.kokoroTts.isBusy || KakiVoiceStack.audioPlayer.isPlaying)))) {
                 val playingNow = KakiVoiceStack.ready && KakiVoiceStack.audioPlayer.isPlaying
                 if (playingNow != isSpeaking) {
                     isSpeaking = playingNow
@@ -681,7 +700,7 @@ class MainActivity : ComponentActivity() {
                 delay(60L)
             }
             isSpeaking = false
-            if (!isGenerating && orbModeState == OrbMode.SPEAKING) {
+            if (!isGenerating && (orbModeState == OrbMode.SPEAKING || orbModeState == OrbMode.THINKING)) {
                 if (followUpListenAfterReply && AgentUiBus.appInForeground) {
                     followUpListenAfterReply = false
                     voiceFollowUpCount++
@@ -738,13 +757,19 @@ class MainActivity : ComponentActivity() {
         val history = KakiVoiceStack.cognitionStore.recentTurns(12)
         KakiVoiceStack.cognitionStore.appendTurn(isUser = true, text = clean)
 
-        // Keep duplex mic armed for instant barge-in while Kokoro speaks.
+        // Keep duplex mic armed only when opt-in AEC barge-in is enabled.
         if (prefs.bargeInEnabled && hasMicPermission()) {
             startDuplexListening()
         }
         startPlaybackWatcher()
 
         if (prefs.standaloneMode) {
+            if (prefs.geminiApiKey.isBlank()) {
+                isGenerating = false
+                followUpListenAfterReply = false
+                setOrbVisual(OrbMode.IDLE, "Add Gemini API Key in Settings (or enable Laptop Bridge)")
+                return
+            }
             streamJob = scope.launch {
                 DirectGeminiClient.streamReply(
                     apiKey = prefs.geminiApiKey,
@@ -1375,6 +1400,7 @@ private fun SettingsDialog(
     onSetDefaultAssistant: () -> Unit,
     onOpenAccessibility: () -> Unit,
     onFloatingBubbleChanged: (Boolean) -> Unit,
+    onTestKokoro: ((String) -> Unit) -> Unit,
     onPreviewBubble: () -> Unit,
 ) {
     var name by remember { mutableStateOf(prefs.agentName) }
@@ -1391,6 +1417,7 @@ private fun SettingsDialog(
     var phoneControl by remember { mutableStateOf(prefs.phoneControlEnabled) }
     var bubbleEnabled by remember { mutableStateOf(prefs.floatingBubbleEnabled) }
     var testResult by remember { mutableStateOf("") }
+    var kokoroTestResult by remember { mutableStateOf("") }
     val accActive = KakiAccessibilityService.isConnected
 
     AlertDialog(
@@ -1441,6 +1468,20 @@ private fun SettingsDialog(
                     )
                 }
 
+                OutlinedButton(
+                    onClick = {
+                        prefs.kokoroSpeakerId = speakerIdText.toIntOrNull()?.coerceIn(0, 10) ?: 0
+                        prefs.kokoroBaseSpeed = speedText.toFloatOrNull()?.coerceIn(0.8f, 1.25f) ?: 1.0f
+                        kokoroTestResult = "Loading Kokoro..."
+                        onTestKokoro { msg -> kokoroTestResult = msg }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Test Kokoro Voice (Offline)")
+                }
+                if (kokoroTestResult.isNotEmpty()) {
+                    Text(kokoroTestResult, fontSize = 12.sp, color = Color(0xFF7BE8FF))
+                }
                 HorizontalDivider(color = Color(0x22FFFFFF))
                 SectionLabel("Standalone LLM")
                 Row(

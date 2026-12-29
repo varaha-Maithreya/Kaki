@@ -123,10 +123,16 @@ class DuplexAudioEngine(paths: SherpaModelPaths) {
             mainHandler.post { callbacks.onError("AudioRecord unavailable") }
             return
         }
+        val useAec = bargeInEnabled()
+        val source = if (useAec) {
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION
+        } else {
+            MediaRecorder.AudioSource.VOICE_RECOGNITION
+        }
         val bufBytes = (minBuf * 2).coerceAtLeast(FRAME_SAMPLES * 2 * 4)
         val record = try {
             AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                source,
                 SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
@@ -148,14 +154,16 @@ class DuplexAudioEngine(paths: SherpaModelPaths) {
 
         var aec: AcousticEchoCanceler? = null
         var ns: NoiseSuppressor? = null
-        try {
-            if (AcousticEchoCanceler.isAvailable()) {
-                aec = AcousticEchoCanceler.create(record.audioSessionId)?.apply { enabled = true }
+        if (useAec) {
+            try {
+                if (AcousticEchoCanceler.isAvailable()) {
+                    aec = AcousticEchoCanceler.create(record.audioSessionId)?.apply { enabled = true }
+                }
+                if (NoiseSuppressor.isAvailable()) {
+                    ns = NoiseSuppressor.create(record.audioSessionId)?.apply { enabled = true }
+                }
+            } catch (_: Exception) {
             }
-            if (NoiseSuppressor.isAvailable()) {
-                ns = NoiseSuppressor.create(record.audioSessionId)?.apply { enabled = true }
-            }
-        } catch (_: Exception) {
         }
 
         try {
@@ -296,6 +304,7 @@ class DuplexAudioEngine(paths: SherpaModelPaths) {
             } finally {
                 running.set(false)
                 try {
+                    vad.clear()
                     stream.release()
                 } catch (_: Exception) {
                 }

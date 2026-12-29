@@ -36,7 +36,7 @@ class Prefs(context: Context) {
         set(value) = sp.edit().putFloat(KEY_KOKORO_BASE_SPEED, value.coerceIn(0.8f, 1.25f)).apply()
 
     var bargeInEnabled: Boolean
-        get() = sp.getBoolean(KEY_BARGE_IN_ENABLED, true)
+        get() = sp.getBoolean(KEY_BARGE_IN_ENABLED, false)
         set(value) = sp.edit().putBoolean(KEY_BARGE_IN_ENABLED, value).apply()
 
     var serverUrl: String

@@ -204,8 +204,9 @@ class AppraisalEngine(initialState: AppraisalState = AppraisalState()) {
             )
 
         val note = buildString {
-            if (!llmEval?.summaryNote.isNullOrBlank()) {
-                append(llmEval!!.summaryNote.trim())
+            val llmNote = llmEval?.summaryNote?.trim()
+            if (!llmNote.isNullOrEmpty()) {
+                append(llmNote)
             } else if (behavioral.bargedIn) {
                 append("User interrupted mid-turn (${(behavioral.bargeInProgressRatio * 100).toInt()}%)")
             } else if (behavioral.toolOrApiError) {

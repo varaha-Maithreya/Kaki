@@ -332,7 +332,7 @@ private class KakiAssistSession(
 
         KakiVoiceStack.duplexAudio.startListening(
             isAssistantSpeaking = {
-                isGenerating || KakiVoiceStack.audioPlayer.isPlaying
+                KakiVoiceStack.audioPlayer.isPlaying
             },
             bargeInEnabled = { prefs.bargeInEnabled },
             callbacks = object : DuplexAudioEngine.Callbacks {
@@ -395,6 +395,11 @@ private class KakiAssistSession(
         KakiVoiceStack.cognitionStore.appendTurn(isUser = true, text = prompt)
 
         if (prefs.standaloneMode) {
+            if (prefs.geminiApiKey.isBlank()) {
+                isGenerating = false
+                renderState(SheetState.ERROR, "API Key needed", "Add Gemini API Key in Settings or enable Laptop Bridge.")
+                return
+            }
             streamJob = scope.launch {
                 DirectGeminiClient.streamReply(
                     apiKey = prefs.geminiApiKey,

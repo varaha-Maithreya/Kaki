@@ -27,7 +27,7 @@ data class SherpaModelPaths(
  */
 object SherpaAssetProvisioner {
 
-    private const val SENTINEL_NAME = ".provisioned_v1"
+    private const val SENTINEL_NAME = ".provisioned_v2"
     private const val CUSTOM_OVERRIDE_MARKER = "custom_override"
 
     fun ensureProvisioned(context: Context): SherpaModelPaths {
@@ -35,10 +35,22 @@ object SherpaAssetProvisioner {
         val sentinel = File(root, SENTINEL_NAME)
         val kokoroDir = File(root, "kokoro")
         val hasCustomKokoro = File(kokoroDir, CUSTOM_OVERRIDE_MARKER).exists()
+        val vadModel = File(root, "vad/silero_vad.onnx")
+        val asrDir = File(root, "asr")
+        val asrTokens = File(asrDir, "tokens.txt")
+        val espeakEnDict = File(kokoroDir, "espeak-ng-data/en_dict")
 
-        if (!sentinel.exists()) {
+        val allPresent = sentinel.exists()
+            && vadModel.exists()
+            && asrTokens.exists()
+            && File(kokoroDir, "voices.bin").exists()
+            && File(kokoroDir, "tokens.txt").exists()
+            && espeakEnDict.exists()
+            && (File(kokoroDir, "model.int8.onnx").exists() || File(kokoroDir, "model.onnx").exists())
+
+        if (!allPresent) {
             copyAssetTree(context, "models/vad", File(root, "vad"), skipIfExists = false)
-            copyAssetTree(context, "models/asr", File(root, "asr"), skipIfExists = false)
+            copyAssetTree(context, "models/asr", asrDir, skipIfExists = false)
             if (!hasCustomKokoro) {
                 copyAssetTree(context, "models/kokoro", kokoroDir, skipIfExists = false)
             }
@@ -46,12 +58,9 @@ object SherpaAssetProvisioner {
             sentinel.writeText("ok")
         }
 
-        val vadModel = File(root, "vad/silero_vad.onnx")
-        val asrDir = File(root, "asr")
         val encoder = findFile(asrDir, "encoder", ".onnx")
         val decoder = findFile(asrDir, "decoder", ".onnx")
         val joiner = findFile(asrDir, "joiner", ".onnx")
-        val asrTokens = File(asrDir, "tokens.txt")
 
         val customModel = listOf(
             File(kokoroDir, "model.int8.onnx"),

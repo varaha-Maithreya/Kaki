@@ -181,7 +181,7 @@ object OverlayVoiceController {
 
         KakiVoiceStack.duplexAudio.startListening(
             isAssistantSpeaking = {
-                isGenerating || KakiVoiceStack.audioPlayer.isPlaying
+                KakiVoiceStack.audioPlayer.isPlaying
             },
             bargeInEnabled = { prefs.bargeInEnabled },
             callbacks = object : DuplexAudioEngine.Callbacks {
@@ -245,7 +245,13 @@ object OverlayVoiceController {
         val history = KakiVoiceStack.cognitionStore.recentTurns(12)
         KakiVoiceStack.cognitionStore.appendTurn(isUser = true, text = prompt)
 
-        // Keep duplex mic armed for instant barge-in while Kokoro speaks.
+        if (prefs.standaloneMode && prefs.geminiApiKey.isBlank()) {
+            isGenerating = false
+            enterStandbyLocked(ctx, "Add Gemini API Key in Settings")
+            return
+        }
+
+        // Keep duplex mic armed only when opt-in AEC barge-in is enabled.
         if (prefs.bargeInEnabled) {
             startListeningLocked(ctx)
         }

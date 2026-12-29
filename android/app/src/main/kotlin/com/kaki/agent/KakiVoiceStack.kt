@@ -1,6 +1,7 @@
 package com.kaki.agent
 
 import android.content.Context
+import android.util.Log
 import com.kaki.agent.audio.DuplexAudioEngine
 import com.kaki.agent.audio.KokoroTtsEngine
 import com.kaki.agent.audio.SherpaAssetProvisioner
@@ -13,14 +14,12 @@ import kotlinx.coroutines.withContext
 
 /**
  * Process-wide singleton hosting the single loaded `sherpa-onnx` native stack
- * (Silero VAD v5 + Streaming Zipformer-20M INT8 + Kokoro-82M INT8) and SQLite-backed
- * expectation-vs-outcome cognitive appraisal engine.
- *
- * Shared across [MainActivity], [OverlayVoiceController], and [KakiAssistSessionService]
- * so RAM is allocated once and switching surfaces is instantaneous.
+ * (Silero VAD v5 + Streaming Zipformer-20M INT8 + Kokoro-82M INT8 with built-in espeak-ng)
+ * and SQLite-backed expectation-vs-outcome cognitive appraisal engine.
  */
 object KakiVoiceStack {
 
+    private const val TAG = "KakiVoiceStack"
     private val initMutex = Mutex()
 
     @Volatile
@@ -51,20 +50,35 @@ object KakiVoiceStack {
         initMutex.withLock {
             if (ready) return@withContext Result.success(Unit)
             val appCtx = context.applicationContext
+            var phase = "Cognition"
             try {
                 cognitionStore = CognitionStore(appCtx)
                 appraisalEngine = AppraisalEngine(cognitionStore.loadState())
                 audioPlayer = PcmAudioPlayer(sampleRate = 24000)
+
+                phase = "Provision"
+                Log.i(TAG, "[$phase] ensuring bundled ONNX assets...")
                 val paths = SherpaAssetProvisioner.ensureProvisioned(appCtx)
                 isCustomKokoro = paths.isCustomKokoro
+
+                phase = "Kokoro"
+                Log.i(TAG, "[$phase] loading ${paths.kokoroModel} (espeak=${paths.kokoroDataDir})")
                 kokoroTts = KokoroTtsEngine(paths, audioPlayer)
+                Log.i(TAG, "[$phase] ready sr=${kokoroTts.sampleRate} speakers=${kokoroTts.numSpeakers}")
+
+                phase = "VAD/ASR"
+                Log.i(TAG, "[$phase] loading Silero VAD + Zipformer INT8...")
                 duplexAudio = DuplexAudioEngine(paths)
+                Log.i(TAG, "[$phase] ready")
+
                 ready = true
                 initError = ""
                 Result.success(Unit)
-            } catch (e: Exception) {
-                initError = e.message ?: "Voice stack init failed"
-                Result.failure(e)
+            } catch (e: Throwable) {
+                val msg = "[$phase] ${e.message ?: e::class.java.simpleName}"
+                Log.e(TAG, "Init failed: $msg", e)
+                initError = msg
+                Result.failure(RuntimeException(msg, e))
             }
         }
     }
