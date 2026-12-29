@@ -66,6 +66,7 @@ class Engine:
         self._memory_path = None
         self._body = None                     # SimulatedBody / EmotionalMind for paths without their own
         self._mind = None
+        self._last_pre_appraisal = ("", {})
         self._last_activity = time.time()
         self._sleep_lock = threading.Lock()
         self._memory_build_lock = threading.Lock()
@@ -455,23 +456,13 @@ class Engine:
         )
         return f"<LIVE_STATE>\nLaptop browser: {browser_line}\nRunning shell processes: {proc_line}{podman_line}{tts_line}\n</LIVE_STATE>"
 
-    def emotion_block(self) -> str:
-        """Live emotional state formatted for LLMBrain's system prompt."""
-        self._affect()
-        with self._lock:
-            mind = self._mind
-        if mind is None:
-            return ""
-        try:
-            from emotion.emotional_mind import EmotionPromptFormatter
-            return EmotionPromptFormatter(mind).generate_system_injection()
-        except Exception as e:
-            print(f"[Engine] emotion prompt block failed: {e!r}")
-            return ""
+    def emotion_block(self, user_text: str = "") -> str:
+        """Disabled emotion injection block per owner request."""
+        return ""
 
     def _appraise(self, text: str):
-        """Opt-in (KAKI_PLASTIC_APPRAISE=1) appraisal for the web brain: one helper-LLM call per turn,
-        off the reply path, which also moves the simulated body & persists live emotions."""
+        """Opt-in (KAKI_PLASTIC_APPRAISE=1) background LLM appraisal: applies only the positive residual
+        over any same-turn pre-reply stimulus so emotions never double-spike."""
         helper = self.helper_llm()
         if helper is None:
             return None
@@ -479,21 +470,28 @@ class Engine:
         from emotion.emotional_mind import Stimulus
         emotions, _ = AppraisalEngine(helper).evaluate_input(text)
         self._affect()                                    # makes sure body and mind exist
-        self._mind.recall_memory(Stimulus(emotions))
-        try:
-            self._body.save_state(force=True)
-            self._mind.save_state()
-        except Exception:
-            pass
-        try:
-            from core.telemetry import telemetry
-            telemetry.emit(
-                "emotion_update",
-                emotions={k: round(float(v), 3) for k, v in self._mind.get_active_emotions().items()},
-                affect={k: round(float(v), 3) for k, v in self._body.get_affect().items()},
-            )
-        except Exception:
-            pass
+        clean_text = (text or "").strip()
+        pre_text, pre_em = getattr(self, "_last_pre_appraisal", ("", {}))
+        if clean_text and clean_text == pre_text and pre_em:
+            delta = {k: max(0.0, float(v) - float(pre_em.get(k, 0.0))) for k, v in emotions.items()}
+        else:
+            delta = {k: max(0.0, float(v)) for k, v in emotions.items()}
+        if any(v > 0.0 for v in delta.values()):
+            self._mind.recall_memory(Stimulus(delta))
+            try:
+                self._body.save_state(force=True)
+                self._mind.save_state()
+            except Exception:
+                pass
+            try:
+                from core.telemetry import telemetry
+                telemetry.emit(
+                    "emotion_update",
+                    emotions={k: round(float(v), 3) for k, v in self._mind.get_active_emotions().items()},
+                    affect={k: round(float(v), 3) for k, v in self._body.get_affect().items()},
+                )
+            except Exception:
+                pass
         return emotions
 
     def mark_activity(self):

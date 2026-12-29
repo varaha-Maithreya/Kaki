@@ -81,6 +81,12 @@ class SimulatedBody:
         self._needs_save = True
         self.prediction_errors = (getattr(self, "prediction_errors", []) + [(time.time(), float(severity), source)])[-20:]
 
+    def shift_arousal(self, delta: float):
+        """Move arousal directly in response to high- or low-activation emotions."""
+        self._decay()
+        self.arousal = max(-1.0, min(1.0, self.arousal + float(delta)))
+        self._needs_save = True
+
     def recent_prediction_error(self, since: float, exclude_source: str = None) -> float:
         """The largest prediction-error spike since `since` (epoch seconds), 0.0 if none."""
         spikes = [s for t, s, src in getattr(self, "prediction_errors", []) if t >= since and src != exclude_source]

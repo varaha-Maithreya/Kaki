@@ -341,38 +341,4 @@ object KakiClient {
             conn?.disconnect()
         }
     }
-
-    suspend fun transcribeAudio(serverUrl: String, wavBytes: ByteArray): Result<String> =
-        withContext(Dispatchers.IO) {
-            val base = serverUrl.trim().trimEnd('/')
-            var conn: HttpURLConnection? = null
-            try {
-                val payload = JSONObject()
-                    .put("audio_b64", Base64.encodeToString(wavBytes, Base64.NO_WRAP))
-                    .put("mime_type", "audio/wav")
-                    .toString()
-                    .toByteArray(Charsets.UTF_8)
-                conn = (URL("$base/api/transcribe").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    doOutput = true
-                    connectTimeout = 8000
-                    readTimeout = 20000
-                    setRequestProperty("Content-Type", "application/json")
-                    setFixedLengthStreamingMode(payload.size)
-                }
-                conn.outputStream.use { it.write(payload) }
-                val code = conn.responseCode
-                val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
-                    ?.bufferedReader()?.use { it.readText() } ?: ""
-                if (code !in 200..299) {
-                    Result.failure(RuntimeException("HTTP $code"))
-                } else {
-                    Result.success(JSONObject(body).optString("text", "").trim())
-                }
-            } catch (e: Exception) {
-                Result.failure(e)
-            } finally {
-                conn?.disconnect()
-            }
-        }
 }

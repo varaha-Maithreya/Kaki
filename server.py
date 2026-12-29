@@ -446,9 +446,7 @@ def _run_transcribe_sync(req: TranscribeRequest) -> dict:
                             {"inlineData": {"mimeType": base_mime, "data": req.audio_b64}},
                             {
                                 "text": (
-                                    "The user speaks ONLY English, Telugu, or Hindi (never Spanish or other languages). "
-                                    "Common technical terms the user says: podman, sudo, passwordless, backend, frontend, "
-                                    "dashboard.js, xdotool, Tailscale, Playwright, GitHub, APK, Kaki, jasmine. "
+                                    "The user speaks English, Telugu, or Hindi. "
                                     "Transcribe ONLY clear, intelligible human speech in its original language "
                                     "(English, Telugu in native Telugu script, or Hindi). Output ONLY the exact spoken "
                                     "words with no timestamps or commentary. If the audio is silent, static, fan noise, "

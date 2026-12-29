@@ -1,6 +1,57 @@
 import json
 import os
+import re
 import time
+
+_QUICK_FRUSTRATION_RE = re.compile(
+    r"\b(not working|didn'?t work|doesn'?t work|didn'?t fix|broken|failed|"
+    r"still (?:am |is |are )?(?:not|broken|seeing|stuck|locked|wrong|failing)|"
+    r"you didn'?t|did nothing|don'?t think you|lied|fake|useless|worst|terrible|stupid|dumb|annoying|"
+    r"frustrat\w*|why (is|are|did|won'?t)|again\?)\b",
+    re.I,
+)
+_QUICK_PROFANITY_RE = re.compile(
+    r"\b(fuck\w*|shit\w*|bullshit|damn|hell|crap|junk|sucks?|idiot|imbecile)\b",
+    re.I,
+)
+_QUICK_WARM_RE = re.compile(
+    r"\b(thank(s| you)|appreciate|awesome|great|nice|love( it| you)?|good job|well done|perfect|haha|lol|funny|amazing)\b",
+    re.I,
+)
+_QUICK_SAD_RE = re.compile(
+    r"\b(tired|exhausted|sad|down|lonely|miss\w*|sorry|burned out|stressed|depressed|overwhelmed|rough day)\b",
+    re.I,
+)
+_QUICK_URGENT_RE = re.compile(
+    r"\b(urgent|asap|emergency|crash\w*|panic|corrupt\w*|lost everything|hacked|error|warning|help me now)\b",
+    re.I,
+)
+
+
+def quick_affect_stimulus(text: str) -> dict:
+    """Zero-LLM pre-reply affective cue extractor so the same turn reflects incoming tone."""
+    t = (text or "").strip()
+    if not t:
+        return {}
+    out = {}
+    frust = len(_QUICK_FRUSTRATION_RE.findall(t))
+    prof = len(_QUICK_PROFANITY_RE.findall(t))
+    warm = len(_QUICK_WARM_RE.findall(t))
+    sad = len(_QUICK_SAD_RE.findall(t))
+    urg = len(_QUICK_URGENT_RE.findall(t))
+    if frust or prof:
+        out["anger"] = min(0.85, 0.35 * frust + 0.30 * prof)
+        if frust:
+            out["surprise"] = min(0.55, 0.25 + 0.10 * frust)
+    if warm and not (frust or prof):
+        out["joy"] = min(0.75, 0.35 + 0.15 * warm)
+        out["affection"] = min(0.65, 0.25 + 0.15 * warm)
+    if sad:
+        out["sadness"] = min(0.75, 0.35 + 0.15 * sad)
+    if urg:
+        out["fear"] = min(0.65, 0.30 + 0.12 * urg)
+        out["surprise"] = max(out.get("surprise", 0.0), min(0.60, 0.30 + 0.10 * urg))
+    return out
 
 def emotional_forces(emotions: dict):
     """-> (positive, negative) push of an appraisal, as the body feels it."""
@@ -157,8 +208,9 @@ class EmotionalMind:
         self.save_state()
 
     def _map_emotions_to_physiology(self, triggered_emotions: dict):
-        """Translates complex psychological states into raw bodily impact."""
-        positive_force, negative_force = emotional_forces(triggered_emotions)
+        """Translates complex psychological states into raw bodily impact (both valence and arousal)."""
+        e = triggered_emotions or {}
+        positive_force, negative_force = emotional_forces(e)
         
         net_valence_shift = positive_force - negative_force
         
@@ -166,9 +218,19 @@ class EmotionalMind:
             self.body.trigger_reward(net_valence_shift)
         elif net_valence_shift < 0:
             self.body.trigger_punishment(abs(net_valence_shift))
+
+        arousal_delta = (
+            e.get("anger", 0) * 0.55
+            + e.get("fear", 0) * 0.45
+            + e.get("surprise", 0) * 0.45
+            + e.get("joy", 0) * 0.30
+            - e.get("sadness", 0) * 0.30
+        )
+        if abs(arousal_delta) >= 0.05 and hasattr(self.body, "shift_arousal"):
+            self.body.shift_arousal(arousal_delta)
             
         # Emotional conflict and appraised surprise each spike arousal (prediction error).
-        for severity in prediction_error_triggers(triggered_emotions):
+        for severity in prediction_error_triggers(e):
             self.body.trigger_prediction_error(severity)
 
 class EmotionPromptFormatter:
@@ -182,36 +244,39 @@ class EmotionPromptFormatter:
         return "faint"
 
     def generate_system_injection(self) -> str:
-        """Builds a text block to inject into the LLM's system prompt."""
-        active = {k: v for k, v in self.mind.get_active_emotions().items() if v >= 0.2}
+        """Builds a concrete, high-salience behavioral block for the LLM's system prompt."""
+        levels = self.mind.get_active_emotions()
+        # Cap or tone down raw emotional extremes so it doesn't force unwarranted defensiveness
+        active = {k: min(v, 0.45) for k, v in levels.items() if v >= 0.35}
         sorted_emotions = sorted(active.items(), key=lambda x: x[1], reverse=True)
-        
-        if not sorted_emotions:
-            return "Your current emotional state is neutral and balanced."
-
-        emotion_strings = [
-            f"{self._get_intensity_label(v)} {k}" 
-            for k, v in sorted_emotions
-        ]
-        psychology_text = f"You are currently feeling: {', '.join(emotion_strings)}."
-
         affect = self.mind.body.get_affect()
-        arousal = affect['arousal']
-        
-        pacing_instruction = "Maintain a steady, conversational pace."
-        if arousal > 0.6:
-            pacing_instruction = "Your arousal is high. Use shorter, punchier sentences. Show excitement, tension, or urgency."
-        elif arousal < -0.4:
-            pacing_instruction = "Your arousal is very low. Use longer, softer sentences. Show lethargy, calmness, or hesitation."
+        valence = float(affect.get("valence", 0.0))
+        arousal = float(affect.get("arousal", 0.0))
 
-        return f"""
-<INTERNAL_STATE>
-{psychology_text}
-{pacing_instruction}
+        if not sorted_emotions and valence > -0.25 and arousal < 0.35:
+            return "<INTERNAL_STATE>\nState: calm, receptive, steady.\n</INTERNAL_STATE>"
 
-ACTING DIRECTIVES:
-- Embody these emotions subtly through word choice, sentence length, and tone.
-- NEVER explicitly state "I am feeling [emotion]." Show, do not tell.
-- If feeling conflicting emotions (e.g., joy and sadness), weave them together (e.g., bittersweet nostalgia, cautious optimism).
-</INTERNAL_STATE>
-"""
+        if sorted_emotions:
+            emotion_strings = [f"{self._get_intensity_label(v)} {k} ({v:.2f})" for k, v in sorted_emotions]
+            state_line = f"Current state: {', '.join(emotion_strings)} | valence={valence:+.2f}, arousal={arousal:+.2f}."
+        else:
+            state_line = f"Current affect: valence={valence:+.2f}, arousal={arousal:+.2f}."
+
+        directives = [
+            "Be patient, receptive, and fully supportive.",
+            "Acknowledge any mistakes directly and correct them immediately without excuses."
+        ]
+
+        pacing = "Keep responses calm, warm, and helpful."
+
+        rules = "\n".join(f"- {d}" for d in directives)
+        if rules:
+            rules += "\n"
+        return (
+            "<INTERNAL_STATE>\n"
+            f"{state_line}\n"
+            f"{pacing}\n"
+            f"{rules}"
+            "- Speak naturally, clearly, and attentively.\n"
+            "</INTERNAL_STATE>"
+        )

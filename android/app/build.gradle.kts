@@ -10,8 +10,16 @@ android {
     applicationId = "com.kaki.agent"
     minSdk = 26
     targetSdk = 35
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = 2
+    versionName = "2.0"
+
+    ndk {
+      abiFilters += listOf("arm64-v8a")
+    }
+  }
+
+  androidResources {
+    noCompress += listOf("onnx", "bin", "ort", "txt")
   }
 
   buildTypes {
@@ -41,6 +49,8 @@ android {
 dependencies {
   val composeBom = platform(libs.androidx.compose.bom)
   implementation(composeBom)
+
+  implementation(files("libs/sherpa-onnx-2.0.4.aar"))
 
   implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.lifecycle.runtime.ktx)

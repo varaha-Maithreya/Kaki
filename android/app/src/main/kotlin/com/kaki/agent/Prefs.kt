@@ -7,6 +7,38 @@ class Prefs(context: Context) {
     private val sp: SharedPreferences =
         context.applicationContext.getSharedPreferences("kaki_agent_prefs", Context.MODE_PRIVATE)
 
+    var standaloneMode: Boolean
+        get() = sp.getBoolean(KEY_STANDALONE_MODE, true)
+        set(value) = sp.edit().putBoolean(KEY_STANDALONE_MODE, value).apply()
+
+    var laptopBridgeEnabled: Boolean
+        get() = sp.getBoolean(KEY_LAPTOP_BRIDGE_ENABLED, false)
+        set(value) = sp.edit().putBoolean(KEY_LAPTOP_BRIDGE_ENABLED, value).apply()
+
+    var geminiApiKey: String
+        get() = sp.getString(KEY_GEMINI_API_KEY, "") ?: ""
+        set(value) = sp.edit().putString(KEY_GEMINI_API_KEY, value.trim()).apply()
+
+    var geminiModel: String
+        get() = (sp.getString(KEY_GEMINI_MODEL, DEFAULT_GEMINI_MODEL) ?: DEFAULT_GEMINI_MODEL)
+            .trim()
+            .ifEmpty { DEFAULT_GEMINI_MODEL }
+        set(value) = sp.edit()
+            .putString(KEY_GEMINI_MODEL, value.trim().ifEmpty { DEFAULT_GEMINI_MODEL })
+            .apply()
+
+    var kokoroSpeakerId: Int
+        get() = sp.getInt(KEY_KOKORO_SPEAKER_ID, 0).coerceIn(0, 10)
+        set(value) = sp.edit().putInt(KEY_KOKORO_SPEAKER_ID, value.coerceIn(0, 10)).apply()
+
+    var kokoroBaseSpeed: Float
+        get() = sp.getFloat(KEY_KOKORO_BASE_SPEED, 1.0f).coerceIn(0.8f, 1.25f)
+        set(value) = sp.edit().putFloat(KEY_KOKORO_BASE_SPEED, value.coerceIn(0.8f, 1.25f)).apply()
+
+    var bargeInEnabled: Boolean
+        get() = sp.getBoolean(KEY_BARGE_IN_ENABLED, true)
+        set(value) = sp.edit().putBoolean(KEY_BARGE_IN_ENABLED, value).apply()
+
     var serverUrl: String
         get() = sp.getString(KEY_SERVER_URL, DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL
         set(value) = sp.edit().putString(KEY_SERVER_URL, value.trim().trimEnd('/')).apply()
@@ -96,9 +128,17 @@ class Prefs(context: Context) {
     companion object {
         const val DEFAULT_SERVER_URL = "http://127.0.0.1:8000"
         const val DEFAULT_AGENT_NAME = "Kaki"
+        const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
         const val DEFAULT_ALARM_PROMPT =
             "Good morning! Give me a warm, energetic wake-up call and ask how I slept."
 
+        private const val KEY_STANDALONE_MODE = "standalone_mode"
+        private const val KEY_LAPTOP_BRIDGE_ENABLED = "laptop_bridge_enabled"
+        private const val KEY_GEMINI_API_KEY = "gemini_api_key"
+        private const val KEY_GEMINI_MODEL = "gemini_model"
+        private const val KEY_KOKORO_SPEAKER_ID = "kokoro_speaker_id"
+        private const val KEY_KOKORO_BASE_SPEED = "kokoro_base_speed"
+        private const val KEY_BARGE_IN_ENABLED = "barge_in_enabled"
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_AGENT_NAME = "agent_name"
         private const val KEY_WAKE_ALIASES = "wake_aliases"

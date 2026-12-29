@@ -88,7 +88,10 @@ _PHONE_KW = re.compile(
 _LAPTOP_KW = re.compile(
     r"\b(laptop|terminal|shell|bash|command|pid|pids|process|processes|podman|docker|container|"
     r"image|pull|home assistant|file|folder|dir|secret|secrets|api key|token|install|setup|set up|"
-    r"server|port|tailscale|curl|workspace|log|logs|kill|restart|status|check|running|run)\b",
+    r"server|port|tailscale|curl|workspace|log|logs|kill|restart|status|check|running|run|"
+    r"lubuntu|ubuntu|linux|lxqt|screensaver|screen saver|locker|light-locker|xscreensaver|dpms|"
+    r"blanking|lock screen|desktop|display|monitor|settings|disable|enable|stop|service|daemon|"
+    r"background|look into|looked into|checked)\b",
     re.I,
 )
 _SKILL_KW = re.compile(
@@ -98,7 +101,8 @@ _SKILL_KW = re.compile(
     re.I,
 )
 _ACTION_FOLLOWUP_KW = re.compile(
-    r"\b(do it|go ahead|continue|proceed|keep going|try again|finish|start|open|close|fix|stop|next)\b",
+    r"\b(do it|go ahead|continue|proceed|keep going|try again|finish|start|open|close|fix|stop|next|"
+    r"did you|still|nope|didn'?t work|not working)\b",
     re.I,
 )
 _GATEWAY_TOOLS = (
@@ -189,6 +193,7 @@ _DEFERRED_ACTION_RE = re.compile(
 _TIME_LINE = "- The current local date and time is {now}."
 TOOL_GUIDE = "\n" + TOOL_GUIDE_RULES + "\n" + _TIME_LINE + "\n"
 _DYNAMIC_MARKERS = (
+    "<INTERNAL_STATE>",
     "<FELT_SENSE>",
     "<ORIGIN_STORY>",
     "<CONTEMPLATION>",
@@ -250,7 +255,15 @@ def stream_with_tools(cfg: LLMConfig, messages: List[dict], registry, gate=None,
         yield from stream_chat(cfg, messages, cancel=cancel)
         return
     if tool_filter is not None and not tool_filter:
-        yield from stream_chat(cfg, messages, cancel=cancel)
+        grounded = [dict(m) for m in messages]
+        note = "No tools are available on this turn — never claim you checked processes, ran commands, or changed any setting."
+        for m in grounded:
+            if m.get("role") == "system":
+                m["content"] = f"{m.get('content') or ''}\n\n{note}"
+                break
+        else:
+            grounded.insert(0, {"role": "system", "content": note})
+        yield from stream_chat(cfg, grounded, cancel=cancel)
         return
     msgs = with_tool_guide(messages)
     any_text = False

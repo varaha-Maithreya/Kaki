@@ -11,9 +11,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -23,12 +20,16 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import com.kaki.agent.audio.ClauseChunker
+import com.kaki.agent.audio.DuplexAudioEngine
+import com.kaki.agent.cognition.AppraisalEngine
+import com.kaki.agent.cognition.BehavioralSignals
+import com.kaki.agent.llm.DirectGeminiClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import java.util.Locale
 import java.util.UUID
 
 class KakiAssistSessionService : android.service.voice.VoiceInteractionSessionService() {
@@ -40,9 +41,9 @@ class KakiAssistSessionService : android.service.voice.VoiceInteractionSessionSe
 private enum class SheetState { IDLE, LISTENING, THINKING, SPEAKING, ERROR }
 
 /**
- * Native Android VoiceInteractionSession bottom sheet (same mechanism Google Gemini uses).
- * Keeps the active assistant session open so Android 15 grants full microphone privileges
- * with zero persistent notifications and zero SYSTEM_ALERT_WINDOW requirement.
+ * Native Android VoiceInteractionSession bottom sheet powered exclusively by on-device
+ * [KakiVoiceStack] (Silero VAD v5 + Streaming Zipformer-20M INT8 + Kokoro-82M INT8
+ * + EMA/OCC appraisal engine). Zero fallbacks.
  */
 private class KakiAssistSession(
     private val ctx: Context,
@@ -52,17 +53,15 @@ private class KakiAssistSession(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val sessionId = UUID.randomUUID().toString().replace("-", "")
 
-    private var recognizer: SpeechRecognizer? = null
-    private val smartRecorder = SmartVoiceRecorder()
-    private var transcribeJob: Job? = null
-    private var audioPlayer: PcmAudioPlayer? = null
+    private var initJob: Job? = null
     private var streamJob: Job? = null
 
     private var isListening = false
     private var isGenerating = false
-    private var isSpeaking = false
     private var isShown = false
     private var lastPartial = ""
+    private var pendingBargeIn = false
+    private var pendingBargeInRatio = 1.0f
     private var currentState = SheetState.IDLE
 
     private var cardBg: GradientDrawable? = null
@@ -73,7 +72,9 @@ private class KakiAssistSession(
     private var actionBtn: TextView? = null
 
     private val autoHideRunnable = Runnable {
-        if (isShown && !isListening && !isGenerating && !isSpeaking) {
+        if (isShown && !isListening && !isGenerating &&
+            (!KakiVoiceStack.ready || !KakiVoiceStack.audioPlayer.isPlaying)
+        ) {
             hide()
         }
     }
@@ -105,15 +106,9 @@ private class KakiAssistSession(
             elevation = dp(12f)
             isClickable = true
             isFocusable = true
-            setPadding(
-                dp(18f).toInt(),
-                dp(16f).toInt(),
-                dp(18f).toInt(),
-                dp(16f).toInt(),
-            )
+            setPadding(dp(18f).toInt(), dp(16f).toInt(), dp(18f).toInt(), dp(16f).toInt())
         }
 
-        // Header row: orb + title + open app + close
         val header = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -124,9 +119,7 @@ private class KakiAssistSession(
         val orbSize = dp(28f).toInt()
         header.addView(
             orb,
-            LinearLayout.LayoutParams(orbSize, orbSize).apply {
-                rightMargin = dp(10f).toInt()
-            },
+            LinearLayout.LayoutParams(orbSize, orbSize).apply { rightMargin = dp(10f).toInt() },
         )
 
         val title = TextView(context).apply {
@@ -137,13 +130,10 @@ private class KakiAssistSession(
             ellipsize = TextUtils.TruncateAt.END
         }
         titleView = title
-        header.addView(
-            title,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
-        )
+        header.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
         val openBtn = TextView(context).apply {
-            setText("↗")
+            text = "↗"
             gravity = Gravity.CENTER
             setTextColor(Color.argb(215, 255, 255, 255))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
@@ -156,7 +146,7 @@ private class KakiAssistSession(
         header.addView(openBtn)
 
         val closeBtn = TextView(context).apply {
-            setText("✕")
+            text = "✕"
             gravity = Gravity.CENTER
             setTextColor(Color.argb(215, 255, 255, 255))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
@@ -170,10 +160,8 @@ private class KakiAssistSession(
             }
         }
         header.addView(closeBtn)
-
         card.addView(header)
 
-        // Body text: live partial transcript / prompt / full reply / error message
         val body = TextView(context).apply {
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
@@ -186,7 +174,6 @@ private class KakiAssistSession(
         bodyView = body
         card.addView(body)
 
-        // Footer action row
         val footer = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
@@ -205,12 +192,7 @@ private class KakiAssistSession(
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setTypeface(typeface, Typeface.BOLD)
             gravity = Gravity.CENTER
-            setPadding(
-                dp(16f).toInt(),
-                dp(8f).toInt(),
-                dp(16f).toInt(),
-                dp(8f).toInt(),
-            )
+            setPadding(dp(16f).toInt(), dp(8f).toInt(), dp(16f).toInt(), dp(8f).toInt())
             setOnClickListener { onActionClicked() }
         }
         actionBtn = btn
@@ -249,21 +231,16 @@ private class KakiAssistSession(
         super.onShow(args, showFlags)
         isShown = true
         mainHandler.removeCallbacks(autoHideRunnable)
-
         window?.window?.apply {
             setBackgroundDrawableResource(android.R.color.transparent)
             setDimAmount(0.22f)
         }
-
-        if (OverlayVoiceController.isActive()) {
-            OverlayVoiceController.cancel(ctx)
-        }
+        if (OverlayVoiceController.isActive()) OverlayVoiceController.cancel(ctx)
         FloatingBubbleController.hide()
         if (Prefs(ctx).wakeWordEnabled) {
             WakeWordService.sendAction(ctx, WakeWordService.ACTION_PAUSE)
         }
-
-        startListening()
+        ensureAndListen()
     }
 
     override fun onHide() {
@@ -283,6 +260,28 @@ private class KakiAssistSession(
         super.onDestroy()
     }
 
+    private fun ensureAndListen() {
+        if (!hasMicPermission()) {
+            renderState(
+                SheetState.ERROR,
+                "Mic permission needed",
+                "Open the app once to grant microphone permission.",
+                actionLabel = "Open App",
+            )
+            return
+        }
+        renderState(SheetState.THINKING, "Loading...", "Initializing on-device speech...")
+        initJob = scope.launch {
+            val res = KakiVoiceStack.ensureInitialized(ctx)
+            if (!isShown) return@launch
+            if (res.isFailure) {
+                renderState(SheetState.ERROR, "Init error", res.exceptionOrNull()?.message.orEmpty())
+                return@launch
+            }
+            startListening()
+        }
+    }
+
     private fun onActionClicked() {
         mainHandler.removeCallbacks(autoHideRunnable)
         if (!hasMicPermission()) {
@@ -291,32 +290,19 @@ private class KakiAssistSession(
         }
         when (currentState) {
             SheetState.LISTENING -> {
-                if (smartRecorder.isRecording) {
-                    renderState(SheetState.THINKING, "Transcribing...", "Processing audio...")
-                    smartRecorder.stopAndFinalize()
-                } else if (lastPartial.isNotBlank()) {
-                    val pending = lastPartial.trim()
-                    stopRecognizer()
-                    isListening = false
-                    lastPartial = ""
-                    sendPrompt(pending)
+                if (lastPartial.isNotBlank() && KakiVoiceStack.ready) {
+                    KakiVoiceStack.duplexAudio.finishTurnEarly()
                 } else {
-                    stopRecognizer()
+                    if (KakiVoiceStack.ready) KakiVoiceStack.duplexAudio.stop()
                     isListening = false
                     renderState(SheetState.IDLE, "Paused", "Tap below when you're ready.")
                 }
             }
             SheetState.THINKING, SheetState.SPEAKING -> {
                 stopPlaybackAndStream()
-                renderState(
-                    SheetState.IDLE,
-                    "Stopped",
-                    bodyView?.text?.toString().orEmpty(),
-                )
+                renderState(SheetState.IDLE, "Stopped", bodyView?.text?.toString().orEmpty())
             }
-            SheetState.IDLE, SheetState.ERROR -> {
-                startListening()
-            }
+            SheetState.IDLE, SheetState.ERROR -> ensureAndListen()
         }
     }
 
@@ -337,303 +323,189 @@ private class KakiAssistSession(
             PackageManager.PERMISSION_GRANTED
 
     private fun startListening() {
+        if (!KakiVoiceStack.ready) return
         mainHandler.removeCallbacks(autoHideRunnable)
-        stopPlaybackAndStream()
-        stopRecognizer()
-        lastPartial = ""
-
-        if (!hasMicPermission()) {
-            renderState(
-                SheetState.ERROR,
-                "Mic permission needed",
-                "Open the app once to grant microphone permission.",
-                actionLabel = "Open App",
-            )
-            return
-        }
-
-        if (!SpeechRecognizer.isRecognitionAvailable(ctx)) {
-            renderState(
-                SheetState.ERROR,
-                "Speech unavailable",
-                "Speech recognition isn't available on this device right now.",
-            )
-            return
-        }
-
         isListening = true
+        lastPartial = ""
         renderState(SheetState.LISTENING, "Listening...", "Speak now...")
+        val prefs = Prefs(ctx)
 
-        smartRecorder.start(
-            onLevel = { lvl ->
-                if (isShown && isListening) orbView?.setVoiceLevel(lvl)
+        KakiVoiceStack.duplexAudio.startListening(
+            isAssistantSpeaking = {
+                isGenerating || KakiVoiceStack.audioPlayer.isPlaying
             },
-            onHearingSpeech = {
-                if (isShown && isListening) {
-                    renderState(SheetState.LISTENING, "Hearing voice...", "Speak now...")
+            bargeInEnabled = { prefs.bargeInEnabled },
+            callbacks = object : DuplexAudioEngine.Callbacks {
+                override fun onLevel(level: Float) {
+                    if (isShown && isListening) orbView?.setVoiceLevel(level)
                 }
-            },
-            onFinished = { wavBytes ->
-                orbView?.setVoiceLevel(0f)
-                if (!isShown) return@start
-                isListening = false
-                if (wavBytes == null || wavBytes.isEmpty()) {
-                    renderState(SheetState.IDLE, "Ready", "Didn't hear anything — tap to speak.")
-                    return@start
+
+                override fun onPartial(text: String) {
+                    if (!isShown) return
+                    lastPartial = text
+                    renderState(SheetState.LISTENING, "Listening...", text)
                 }
-                renderState(SheetState.THINKING, "Transcribing...", "Processing audio...")
-                transcribeJob = scope.launch {
-                    val res = KakiClient.transcribeAudio(Prefs(ctx).serverUrl, wavBytes)
-                    transcribeJob = null
-                    if (!isShown) return@launch
-                    val text = res.getOrNull()?.trim().orEmpty()
-                    if (res.isFailure) {
-                        renderState(SheetState.ERROR, "Try again", "Transcription failed — tap to retry.")
-                    } else if (text.isNotEmpty()) {
-                        sendPrompt(text)
-                    } else {
-                        renderState(SheetState.IDLE, "Ready", "Didn't hear anything — tap to speak.")
+
+                override fun onBargeIn() {
+                    if (!isShown) return
+                    pendingBargeIn = true
+                    pendingBargeInRatio = KakiVoiceStack.kokoroTts.playbackProgressRatio()
+                    stopPlaybackAndStream()
+                    renderState(SheetState.LISTENING, "Listening...", "")
+                }
+
+                override fun onFinalTurn(text: String, bargedIn: Boolean, pauseBeforeSpeakMs: Long) {
+                    if (!isShown) return
+                    isListening = false
+                    orbView?.setVoiceLevel(0f)
+                    val clean = text.trim()
+                    if (clean.isEmpty()) {
+                        renderState(SheetState.IDLE, "Ready", "Didn't catch anything — tap to speak.")
+                        return
                     }
+                    val wasBarge = bargedIn || pendingBargeIn
+                    pendingBargeIn = false
+                    sendPrompt(clean, wasBarge, pauseBeforeSpeakMs)
                 }
-            },
-            onInitFailed = {
-                startFallbackRecognizer()
+
+                override fun onError(message: String) {
+                    if (!isShown) return
+                    isListening = false
+                    renderState(SheetState.ERROR, "Mic error", message)
+                }
             },
         )
     }
 
-    private fun startFallbackRecognizer() {
-        try {
-            val sr = SpeechRecognizer.createSpeechRecognizer(context)
-            sr.setRecognitionListener(recListener)
-            recognizer = sr
-
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(
-                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
-                )
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    putExtra(
-                        RecognizerIntent.EXTRA_BIASING_STRINGS,
-                        arrayListOf(
-                            "podman", "sudo", "passwordless", "backend", "frontend",
-                            "dashboard.js", "xdotool", "Tailscale", "Playwright",
-                            "GitHub", "APK", "Kaki", "jasmine",
-                        ),
-                    )
-                    putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
-                    putExtra(
-                        RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH,
-                        RecognizerIntent.LANGUAGE_SWITCH_BALANCED,
-                    )
-                    putExtra(
-                        RecognizerIntent.EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES,
-                        arrayListOf("en-US", "en-IN", "te-IN", "hi-IN"),
-                    )
-                }
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1150L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 950L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 2200L)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            }
-            sr.startListening(intent)
-        } catch (e: Exception) {
-            isListening = false
-            stopRecognizer()
-            renderState(
-                SheetState.ERROR,
-                "Mic error",
-                e.message?.take(80) ?: "Couldn't start listening — tap to retry.",
-            )
-        }
-    }
-
-    private val recListener = object : RecognitionListener {
-        override fun onReadyForSpeech(params: Bundle?) {
-            if (isShown && isListening) {
-                renderState(
-                    SheetState.LISTENING,
-                    "Listening...",
-                    lastPartial.ifBlank { "Speak now..." },
-                )
-            }
-        }
-
-        override fun onBeginningOfSpeech() {}
-
-        override fun onRmsChanged(rmsdB: Float) {
-            if (isShown && isListening) {
-                orbView?.setVoiceLevel(((rmsdB + 2f) / 12f).coerceIn(0f, 1f))
-            }
-        }
-
-        override fun onBufferReceived(buffer: ByteArray?) {}
-
-        override fun onEndOfSpeech() {
-            orbView?.setVoiceLevel(0f)
-        }
-
-        override fun onError(error: Int) {
-            orbView?.setVoiceLevel(0f)
-            if (!isShown) return
-            val pending = lastPartial.trim()
-            stopRecognizer()
-            isListening = false
-            lastPartial = ""
-            if (pending.isNotEmpty() &&
-                (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
-            ) {
-                sendPrompt(pending)
-                return
-            }
-            val msg = when (error) {
-                SpeechRecognizer.ERROR_NO_MATCH,
-                SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
-                -> "Didn't catch that — tap to try again."
-                SpeechRecognizer.ERROR_RECOGNIZER_BUSY ->
-                    "Mic was busy — tap to retry."
-                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
-                    "Mic permission needed — open app to grant."
-                else -> "Speech error ($error) — tap to retry."
-            }
-            renderState(
-                SheetState.ERROR,
-                "Try again",
-                msg,
-                actionLabel = if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) "Open App" else "Tap to speak",
-            )
-        }
-
-        override fun onResults(results: Bundle?) {
-            orbView?.setVoiceLevel(0f)
-            if (!isShown) return
-            val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                ?.firstOrNull()?.trim().orEmpty()
-                .ifEmpty { lastPartial.trim() }
-            stopRecognizer()
-            isListening = false
-            lastPartial = ""
-            if (text.isNotEmpty()) {
-                sendPrompt(text)
-            } else {
-                renderState(SheetState.IDLE, "Ready", "Didn't hear anything — tap to speak.")
-            }
-        }
-
-        override fun onPartialResults(partialResults: Bundle?) {
-            if (!isShown || !isListening) return
-            val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                ?.firstOrNull()?.trim().orEmpty()
-            if (partial.isNotEmpty()) {
-                lastPartial = partial
-                renderState(SheetState.LISTENING, "Listening...", partial)
-            }
-        }
-
-        override fun onEvent(eventType: Int, params: Bundle?) {}
-    }
-
-    private fun sendPrompt(prompt: String) {
+    private fun sendPrompt(prompt: String, bargedIn: Boolean, pauseMs: Long) {
         mainHandler.removeCallbacks(autoHideRunnable)
-        stopRecognizer()
         stopPlaybackAndStream()
         isListening = false
-
-        val player = PcmAudioPlayer(24000) { playing ->
-            mainHandler.post {
-                if (!isShown) return@post
-                isSpeaking = playing
-                if (playing) {
-                    renderState(
-                        SheetState.SPEAKING,
-                        "Speaking...",
-                        bodyView?.text?.toString().orEmpty(),
-                    )
-                } else if (!isGenerating) {
-                    renderState(
-                        SheetState.IDLE,
-                        "Done — tap to follow up",
-                        bodyView?.text?.toString().orEmpty(),
-                    )
-                    scheduleAutoHide()
-                }
-            }
-        }
-        audioPlayer = player
-
         isGenerating = true
         renderState(SheetState.THINKING, "Thinking...", prompt)
 
-        val replyBuilder = StringBuilder()
         val prefs = Prefs(ctx)
+        val turnGen = KakiVoiceStack.kokoroTts.startNewTurn()
+        val prosody = KakiVoiceStack.appraisalEngine.toKokoroProsody(
+            prefs.kokoroBaseSpeed,
+            prefs.kokoroSpeakerId,
+        )
+        val appraisalBlock = KakiVoiceStack.appraisalEngine.buildSystemContextBlock()
+        val history = KakiVoiceStack.cognitionStore.recentTurns(12)
+        KakiVoiceStack.cognitionStore.appendTurn(isUser = true, text = prompt)
 
-        streamJob = scope.launch {
-            KakiClient.streamChat(
-                serverUrl = prefs.serverUrl,
-                text = prompt,
-                sessionId = sessionId,
-                onText = { chunk ->
-                    mainHandler.post {
-                        if (!isShown) return@post
-                        if (replyBuilder.isNotEmpty()) replyBuilder.append(' ')
-                        replyBuilder.append(chunk)
-                        val text = replyBuilder.toString().trim()
-                        val st = if (isSpeaking) SheetState.SPEAKING else SheetState.THINKING
-                        val lbl = if (isSpeaking) "Speaking..." else "Thinking..."
-                        renderState(st, lbl, text)
-                    }
-                },
-                onAudio = { pcm, sr ->
-                    if (isShown) player.enqueue(pcm, sr)
-                },
-                onError = { msg ->
-                    mainHandler.post {
-                        if (!isShown) return@post
-                        isGenerating = false
-                        player.markStreamDone()
-                        renderState(
-                            SheetState.ERROR,
-                            "Connection error",
-                            msg.ifBlank { "Request failed — tap to retry." },
-                        )
-                    }
-                },
-                onDone = {
-                    mainHandler.post {
-                        if (!isShown) return@post
-                        isGenerating = false
-                        player.markStreamDone()
-                        if (!isSpeaking) {
-                            renderState(
-                                SheetState.IDLE,
-                                "Done — tap to follow up",
-                                replyBuilder.toString().trim().ifEmpty { bodyView?.text?.toString().orEmpty() },
+        if (prefs.standaloneMode) {
+            streamJob = scope.launch {
+                DirectGeminiClient.streamReply(
+                    apiKey = prefs.geminiApiKey,
+                    model = prefs.geminiModel,
+                    agentName = prefs.agentName,
+                    userText = prompt,
+                    history = history,
+                    appraisalBlock = appraisalBlock,
+                    onVisibleText = { vis ->
+                        mainHandler.post {
+                            if (isShown) {
+                                renderState(
+                                    if (KakiVoiceStack.audioPlayer.isPlaying) SheetState.SPEAKING else SheetState.THINKING,
+                                    if (KakiVoiceStack.audioPlayer.isPlaying) "Speaking..." else "Thinking...",
+                                    vis,
+                                )
+                            }
+                        }
+                    },
+                    onSpeakClause = { clause ->
+                        if (isShown) {
+                            mainHandler.post {
+                                if (isShown) renderState(SheetState.SPEAKING, "Speaking...", bodyView?.text?.toString().orEmpty())
+                            }
+                            KakiVoiceStack.kokoroTts.enqueueClause(clause, prosody, turnGen)
+                        }
+                    },
+                    onError = { msg ->
+                        mainHandler.post {
+                            if (!isShown) return@post
+                            isGenerating = false
+                            KakiVoiceStack.kokoroTts.finishTurn(turnGen)
+                            renderState(SheetState.ERROR, "Error", msg)
+                        }
+                    },
+                    onComplete = { result ->
+                        mainHandler.post {
+                            if (!isShown) return@post
+                            isGenerating = false
+                            KakiVoiceStack.kokoroTts.finishTurn(turnGen)
+                            KakiVoiceStack.cognitionStore.appendTurn(isUser = false, text = result.spokenText)
+                            val rep = KakiVoiceStack.appraisalEngine.evaluateTurn(
+                                BehavioralSignals(
+                                    bargedIn = bargedIn,
+                                    bargeInProgressRatio = pendingBargeInRatio,
+                                    turnLatencyMs = result.latencyMs,
+                                    userPauseBeforeSpeakMs = pauseMs,
+                                ),
+                                result.evaluation,
+                                System.currentTimeMillis(),
                             )
+                            KakiVoiceStack.cognitionStore.saveState(rep.updatedState)
                             scheduleAutoHide()
                         }
-                    }
-                },
-                onStatus = { status ->
-                    mainHandler.post {
-                        if (isShown && isGenerating && !isSpeaking) {
-                            renderState(
-                                SheetState.THINKING,
-                                status,
-                                bodyView?.text?.toString().orEmpty(),
-                            )
+                    },
+                )
+            }
+        } else {
+            val chunker = ClauseChunker()
+            val fullRaw = StringBuilder()
+            streamJob = scope.launch {
+                KakiClient.streamChat(
+                    serverUrl = prefs.serverUrl,
+                    text = prompt,
+                    sessionId = sessionId,
+                    onText = { chunk ->
+                        val delta = if (fullRaw.isEmpty()) chunk else " $chunk"
+                        fullRaw.append(delta)
+                        for (c in chunker.push(delta)) {
+                            KakiVoiceStack.kokoroTts.enqueueClause(c, prosody, turnGen)
                         }
-                    }
-                },
-            )
+                        mainHandler.post {
+                            if (isShown) renderState(SheetState.SPEAKING, "Speaking...", fullRaw.toString())
+                        }
+                    },
+                    onAudio = { _, _ -> },
+                    onError = { msg ->
+                        mainHandler.post {
+                            if (!isShown) return@post
+                            isGenerating = false
+                            KakiVoiceStack.kokoroTts.finishTurn(turnGen)
+                            renderState(SheetState.ERROR, "Bridge error", msg)
+                        }
+                    },
+                    onDone = {
+                        for (c in chunker.finish()) {
+                            KakiVoiceStack.kokoroTts.enqueueClause(c, prosody, turnGen)
+                        }
+                        mainHandler.post {
+                            if (!isShown) return@post
+                            isGenerating = false
+                            KakiVoiceStack.kokoroTts.finishTurn(turnGen)
+                            val (spoken, eval) = AppraisalEngine.parseAndStripAppraisalTrailer(fullRaw.toString())
+                            KakiVoiceStack.cognitionStore.appendTurn(isUser = false, text = spoken)
+                            val rep = KakiVoiceStack.appraisalEngine.evaluateTurn(
+                                BehavioralSignals(bargedIn = bargedIn, userPauseBeforeSpeakMs = pauseMs),
+                                eval,
+                                System.currentTimeMillis(),
+                            )
+                            KakiVoiceStack.cognitionStore.saveState(rep.updatedState)
+                            scheduleAutoHide()
+                        }
+                    },
+                )
+            }
         }
     }
 
     private fun scheduleAutoHide() {
         mainHandler.removeCallbacks(autoHideRunnable)
-        mainHandler.postDelayed(autoHideRunnable, 4500L)
+        mainHandler.postDelayed(autoHideRunnable, 5500L)
     }
 
     private fun renderState(
@@ -643,9 +515,7 @@ private class KakiAssistSession(
         actionLabel: String? = null,
     ) {
         currentState = state
-        val agentName = Prefs(ctx).agentName
-        titleView?.text = "$agentName · $status"
-
+        titleView?.text = "${Prefs(ctx).agentName} · $status"
         val strokeColor = when (state) {
             SheetState.LISTENING -> Color.argb(200, 0, 229, 255)
             SheetState.THINKING -> Color.argb(200, 225, 110, 255)
@@ -654,83 +524,49 @@ private class KakiAssistSession(
             SheetState.IDLE -> Color.argb(150, 155, 92, 255)
         }
         cardBg?.setStroke(dp(1.5f).toInt().coerceAtLeast(1), strokeColor)
-
-        val orbState = when (state) {
-            SheetState.LISTENING -> AgentVisualState.LISTENING
-            SheetState.THINKING -> AgentVisualState.THINKING
-            SheetState.SPEAKING -> AgentVisualState.SPEAKING
-            else -> AgentVisualState.STANDBY
-        }
-        orbView?.setState(orbState)
-
+        orbView?.setState(
+            when (state) {
+                SheetState.LISTENING -> AgentVisualState.LISTENING
+                SheetState.THINKING -> AgentVisualState.THINKING
+                SheetState.SPEAKING -> AgentVisualState.SPEAKING
+                else -> AgentVisualState.STANDBY
+            },
+        )
         bodyView?.apply {
             text = bodyText
             setTextColor(
                 when {
-                    state == SheetState.LISTENING && lastPartial.isNotBlank() ->
-                        Color.parseColor("#B8ECFF")
+                    state == SheetState.LISTENING && lastPartial.isNotBlank() -> Color.parseColor("#B8ECFF")
                     state == SheetState.LISTENING -> Color.parseColor("#9EA4BA")
                     state == SheetState.ERROR -> Color.parseColor("#FFB4BC")
                     else -> Color.WHITE
                 },
             )
         }
-
-        val label = actionLabel ?: when {
+        actionBtn?.text = actionLabel ?: when {
             state == SheetState.LISTENING && lastPartial.isNotBlank() -> "Send"
             state == SheetState.LISTENING -> "Listening..."
             state == SheetState.THINKING || state == SheetState.SPEAKING -> "Stop"
             else -> "Tap to speak"
         }
-        val (bgColor, textColor, btnStroke) = when {
-            state == SheetState.LISTENING && lastPartial.isNotBlank() ->
-                Triple(Color.parseColor("#23C47A"), Color.WHITE, Color.TRANSPARENT)
-            state == SheetState.LISTENING ->
-                Triple(Color.argb(36, 0, 229, 255), Color.parseColor("#7BE8FF"), Color.argb(180, 0, 229, 255))
-            state == SheetState.THINKING || state == SheetState.SPEAKING ->
-                Triple(Color.parseColor("#FF4F72"), Color.WHITE, Color.TRANSPARENT)
-            else ->
-                Triple(Color.parseColor("#9B5CFF"), Color.WHITE, Color.TRANSPARENT)
-        }
-        actionBtn?.apply {
-            text = label
-            setTextColor(textColor)
-        }
-        actionBg?.apply {
-            setColor(bgColor)
-            setStroke(dp(1f).toInt().coerceAtLeast(1), btnStroke)
-        }
-    }
-
-    private fun stopRecognizer() {
-        transcribeJob?.cancel()
-        transcribeJob = null
-        smartRecorder.cancel()
-        orbView?.setVoiceLevel(0f)
-        try {
-            recognizer?.stopListening()
-            recognizer?.cancel()
-            recognizer?.destroy()
-        } catch (_: Exception) {
-        }
-        recognizer = null
     }
 
     private fun stopPlaybackAndStream() {
         streamJob?.cancel()
         streamJob = null
         isGenerating = false
-        isSpeaking = false
-        audioPlayer?.stop()
-        audioPlayer?.release()
-        audioPlayer = null
+        if (KakiVoiceStack.ready) {
+            KakiVoiceStack.kokoroTts.cancel()
+        }
     }
 
     private fun cancelTurn() {
+        initJob?.cancel()
+        initJob = null
         mainHandler.removeCallbacks(autoHideRunnable)
         isListening = false
         lastPartial = ""
-        stopRecognizer()
+        if (KakiVoiceStack.ready) KakiVoiceStack.duplexAudio.stop()
         stopPlaybackAndStream()
     }
 

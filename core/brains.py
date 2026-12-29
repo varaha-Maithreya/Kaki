@@ -143,7 +143,10 @@ class LLMBrain:
         system = f"{system}\n\n{self._inner_block(user_text)}"
         if self.emotion is not None:
             try:
-                em_block = self.emotion()
+                try:
+                    em_block = self.emotion(user_text)
+                except TypeError:
+                    em_block = self.emotion()
                 if em_block:
                     system = f"{system}\n\n{em_block}"
             except Exception as e:
@@ -167,7 +170,11 @@ class LLMBrain:
         tool_filter = None
         if self.unify_owner_sessions and registry is not None and len(registry):
             avail = {s["name"] for s in registry.specs()}
-            last_tools = self._last_tools_used.get(key, [])
+            last_raw = self._last_tools_used.get(key)
+            if isinstance(last_raw, tuple) and len(last_raw) == 2:
+                last_tools = list(last_raw[0]) if last_raw[1] > 0 else []
+            else:
+                last_tools = list(last_raw or ())
             tool_filter = select_tool_names(user_text, avail, live_state=ls_block, last_tools=last_tools)
         chunker = SentenceChunker()
         for delta in stream_with_tools(self._turn_cfg(), messages, registry, gate, cancel=cancel,
@@ -241,7 +248,14 @@ class LLMBrain:
             while len(self._sessions) > MAX_SESSIONS:
                 self._sessions.popitem(last=False)
         tools = self._turn_tools.pop(key, [])
-        self._last_tools_used[key] = list(tools)
+        if tools:
+            self._last_tools_used[key] = (list(tools), 3)
+        else:
+            prev = self._last_tools_used.get(key)
+            if isinstance(prev, tuple) and len(prev) == 2 and prev[1] > 1:
+                self._last_tools_used[key] = (prev[0], prev[1] - 1)
+            else:
+                self._last_tools_used.pop(key, None)
         if not (user_text or "").strip():
             return
         mode = self.people.mood_mode(person)
@@ -305,7 +319,14 @@ class LLMBrain:
                 self._sessions.popitem(last=False)
         hook = self._memory_hook()
         tools = self._turn_tools.pop(key, [])
-        self._last_tools_used[key] = list(tools)
+        if tools:
+            self._last_tools_used[key] = (list(tools), 3)
+        else:
+            prev = self._last_tools_used.get(key)
+            if isinstance(prev, tuple) and len(prev) == 2 and prev[1] > 1:
+                self._last_tools_used[key] = (prev[0], prev[1] - 1)
+            else:
+                self._last_tools_used.pop(key, None)
         try:
             from core.telemetry import telemetry
             telemetry.record_conversation(
