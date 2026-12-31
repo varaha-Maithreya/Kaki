@@ -329,7 +329,7 @@ class MainActivity : ComponentActivity() {
                                 KakiVoiceStack.kokoroTts.speakTestPhrase(prosody) { err ->
                                     mainHandler.post { callback(err) }
                                 }
-                                callback("Playing local Kokoro audio (${KakiVoiceStack.kokoroTts.numSpeakers} voices)...")
+                                callback("Streaming local Pocket TTS audio (Sesame reference)...")
                             }
                         },
                         onPreviewBubble = {
@@ -591,7 +591,9 @@ class MainActivity : ComponentActivity() {
                 }
                 return@ensurePermissions
             }
-            WakeWordService.sendAction(this, WakeWordService.ACTION_PAUSE)
+            if (prefs.wakeWordEnabled) {
+                WakeWordService.sendAction(this, WakeWordService.ACTION_PAUSE)
+            }
             startDuplexListening()
         }
     }
@@ -689,7 +691,7 @@ class MainActivity : ComponentActivity() {
     private fun startPlaybackWatcher() {
         playbackWatchJob?.cancel()
         playbackWatchJob = kotlinx.coroutines.MainScope().launch {
-            while (isActive && (isGenerating || (KakiVoiceStack.ready && (KakiVoiceStack.kokoroTts.isBusy || KakiVoiceStack.audioPlayer.isPlaying)))) {
+            while (isActive && (isGenerating || (KakiVoiceStack.ready && (KakiVoiceStack.kokoroTts.isBusy || KakiVoiceStack.audioPlayer.hasPendingWork)))) {
                 val playingNow = KakiVoiceStack.ready && KakiVoiceStack.audioPlayer.isPlaying
                 if (playingNow != isSpeaking) {
                     isSpeaking = playingNow
@@ -778,6 +780,45 @@ class MainActivity : ComponentActivity() {
                     userText = clean,
                     history = history,
                     appraisalBlock = appraisalBlock,
+                    enablePhoneTools = prefs.phoneControlEnabled,
+                    enableRemoteBridge = prefs.laptopBridgeEnabled && prefs.serverUrl.isNotBlank(),
+                    onToolStatus = { status ->
+                        mainHandler.post {
+                            if (isGenerating && !isSpeaking) {
+                                setOrbVisual(OrbMode.THINKING, status)
+                            }
+                        }
+                    },
+                    onExecuteTool = { name, args ->
+                        if (name == "run_remote_task") {
+                            val task = args.optString("task", "").trim()
+                            if (task.isEmpty()) {
+                                false to "Provide a remote task description."
+                            } else {
+                                val remoteOut = StringBuilder()
+                                var remoteErr = ""
+                                KakiClient.streamChat(
+                                    serverUrl = prefs.serverUrl,
+                                    text = task,
+                                    sessionId = sessionId,
+                                    onText = { chunk ->
+                                        if (remoteOut.isNotEmpty()) remoteOut.append(" ")
+                                        remoteOut.append(chunk)
+                                    },
+                                    onAudio = { _, _ -> },
+                                    onError = { err -> remoteErr = err },
+                                    onDone = {},
+                                )
+                                if (remoteErr.isNotEmpty()) {
+                                    false to "Remote host error: $remoteErr"
+                                } else {
+                                    true to remoteOut.toString().ifBlank { "Remote task completed." }
+                                }
+                            }
+                        } else {
+                            PhoneActions.execute(this@MainActivity, name, args)
+                        }
+                    },
                     onVisibleText = { visible ->
                         mainHandler.post {
                             val updated = replyTurn.copy(text = visible)
@@ -1431,12 +1472,12 @@ private fun SettingsDialog(
             ) {
                 SectionLabel("On-Device Voice (S25)")
                 Text(
-                    if (customKokoro) "Kokoro: Custom fine-tuned weights active" else "Kokoro: Bundled kokoro-int8-en-v0_19 active",
+                    if (customKokoro) "Voice: Custom Pocket TTS reference active" else "Voice: Pocket TTS FP32 (Sesame reference)",
                     color = Color(0xFF23E08A),
                     fontSize = 12.sp,
                 )
                 Text(
-                    "STT: Streaming Zipformer-20M INT8 · VAD: Silero v5",
+                    "STT: Parakeet-TDT-110M-EN INT8 · VAD: Silero",
                     color = Color(0xFF9EA4BA),
                     fontSize = 12.sp,
                 )
@@ -1455,7 +1496,7 @@ private fun SettingsDialog(
                     OutlinedTextField(
                         value = speakerIdText,
                         onValueChange = { speakerIdText = it.filter(Char::isDigit).take(2) },
-                        label = { Text("Speaker ID (0-10)") },
+                        label = { Text("Speaker ID (0-53)") },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                     )
@@ -1470,14 +1511,14 @@ private fun SettingsDialog(
 
                 OutlinedButton(
                     onClick = {
-                        prefs.kokoroSpeakerId = speakerIdText.toIntOrNull()?.coerceIn(0, 10) ?: 0
+                        prefs.kokoroSpeakerId = speakerIdText.toIntOrNull()?.coerceIn(0, 53) ?: 3
                         prefs.kokoroBaseSpeed = speedText.toFloatOrNull()?.coerceIn(0.8f, 1.25f) ?: 1.0f
-                        kokoroTestResult = "Loading Kokoro..."
+                        kokoroTestResult = "Loading Pocket TTS..."
                         onTestKokoro { msg -> kokoroTestResult = msg }
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Test Kokoro Voice (Offline)")
+                    Text("Test Voice (Offline)")
                 }
                 if (kokoroTestResult.isNotEmpty()) {
                     Text(kokoroTestResult, fontSize = 12.sp, color = Color(0xFF7BE8FF))
@@ -1654,7 +1695,7 @@ private fun SettingsDialog(
                 prefs.laptopBridgeEnabled = laptopBridge
                 prefs.geminiApiKey = apiKey
                 prefs.geminiModel = model
-                prefs.kokoroSpeakerId = speakerIdText.toIntOrNull()?.coerceIn(0, 10) ?: 0
+                prefs.kokoroSpeakerId = speakerIdText.toIntOrNull()?.coerceIn(0, 53) ?: 3
                 prefs.kokoroBaseSpeed = speedText.toFloatOrNull()?.coerceIn(0.8f, 1.25f) ?: 1.0f
                 prefs.bargeInEnabled = bargeIn
                 onSave(name, aliases, url, wake)

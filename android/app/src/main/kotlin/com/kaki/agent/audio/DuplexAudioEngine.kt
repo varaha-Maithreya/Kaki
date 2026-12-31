@@ -8,12 +8,12 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.os.Handler
 import android.os.Looper
-import com.k2fsa.sherpa.onnx.EndpointConfig
+import android.util.Log
 import com.k2fsa.sherpa.onnx.FeatureConfig
-import com.k2fsa.sherpa.onnx.OnlineModelConfig
-import com.k2fsa.sherpa.onnx.OnlineRecognizer
-import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
-import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
+import com.k2fsa.sherpa.onnx.OfflineModelConfig
+import com.k2fsa.sherpa.onnx.OfflineRecognizer
+import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
 import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
@@ -22,11 +22,10 @@ import kotlin.math.sqrt
 
 /**
  * Real on-device duplex audio pipeline for Samsung Galaxy S25:
- * - `AudioSource.VOICE_COMMUNICATION` + hardware [AcousticEchoCanceler] + [NoiseSuppressor]
- * - `sherpa-onnx` **Silero VAD v5** (frame-level speech probability)
- * - `sherpa-onnx` **Streaming Zipformer-20M INT8** live partial transcription
- * - [EndOfTurnDetector] semantic/syntactic pause holding (never hard-chops thoughts)
- * - Live barge-in detection during Kokoro playback
+ * - `AudioSource.MIC` (or `VOICE_COMMUNICATION` + hardware AEC/NS when barge-in is enabled)
+ * - `sherpa-onnx` **Silero VAD** (`acceptWaveform` + `isSpeechDetected` with native hysteresis)
+ * - `sherpa-onnx` **Parakeet-TDT-110M-EN INT8** end-of-turn English transcription
+ * - [EndOfTurnDetector.MAX_SPEECH_MS] cap + 1100 ms / RMS-keepalive pause gating + live barge-in detection
  */
 class DuplexAudioEngine(paths: SherpaModelPaths) {
 
@@ -39,11 +38,17 @@ class DuplexAudioEngine(paths: SherpaModelPaths) {
     }
 
     companion object {
+        private const val TAG = "KakiDuplex"
         const val SAMPLE_RATE = 16000
-        private const val FRAME_SAMPLES = 512 // 32 ms @ 16 kHz (Silero v5 window)
-        private const val VAD_THRESHOLD = 0.50f
+        private const val FRAME_SAMPLES = 512 // 32 ms @ 16 kHz (Silero v4/v5 window)
+        private const val VAD_THRESHOLD = 0.35f
+        private const val SILENCE_HYSTERESIS_S = 0.35f
         private const val BARGE_IN_TRIGGER_MS = 192L
-        private const val SPEECH_START_MIN_MS = 128L
+        private const val SPEECH_START_MIN_MS = 0L // Native Silero minSpeechDuration gates onset
+        private const val PRE_ROLL_FRAMES = 20 // ~640 ms pre-roll so word onsets are never clipped
+        private const val END_OF_TURN_SILENCE_MS = 1100L
+        private const val VOICE_ENERGY_KEEPALIVE_RMS = 0.025f
+        private const val MAX_UTTERANCE_SAMPLES = (SAMPLE_RATE * (EndOfTurnDetector.MAX_SPEECH_MS / 1000L)).toInt()
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -53,7 +58,7 @@ class DuplexAudioEngine(paths: SherpaModelPaths) {
     private var workerThread: Thread? = null
 
     private val vad: Vad
-    private val recognizer: OnlineRecognizer
+    private val recognizer: OfflineRecognizer
 
     val isActive: Boolean
         get() = running.get()
@@ -62,7 +67,7 @@ class DuplexAudioEngine(paths: SherpaModelPaths) {
         val silero = SileroVadModelConfig().apply {
             model = paths.vadModel
             threshold = VAD_THRESHOLD
-            minSilenceDuration = 0.5f
+            minSilenceDuration = SILENCE_HYSTERESIS_S
             minSpeechDuration = 0.16f
             windowSize = FRAME_SAMPLES
             maxSpeechDuration = 20f
@@ -76,32 +81,29 @@ class DuplexAudioEngine(paths: SherpaModelPaths) {
         }
         vad = Vad(assetManager = null, config = vadCfg)
 
-        val transducer = OnlineTransducerModelConfig().apply {
+        val transducer = OfflineTransducerModelConfig().apply {
             encoder = paths.asrEncoder
             decoder = paths.asrDecoder
             joiner = paths.asrJoiner
         }
-        val onlineModel = OnlineModelConfig().apply {
+        val offlineModel = OfflineModelConfig().apply {
             this.transducer = transducer
+            modelType = "nemo_transducer"
             tokens = paths.asrTokens
-            numThreads = 2
+            numThreads = 4
             debug = false
             provider = "cpu"
-            modelType = "zipformer"
         }
         val featCfg = FeatureConfig().apply {
             sampleRate = SAMPLE_RATE
             featureDim = 80
         }
-        val recCfg = OnlineRecognizerConfig().apply {
+        val recCfg = OfflineRecognizerConfig().apply {
             featConfig = featCfg
-            modelConfig = onlineModel
-            endpointConfig = EndpointConfig()
-            enableEndpoint = false // Controlled by our EndOfTurnDetector
+            modelConfig = offlineModel
             decodingMethod = "greedy_search"
-            maxActivePaths = 4
         }
-        recognizer = OnlineRecognizer(assetManager = null, config = recCfg)
+        recognizer = OfflineRecognizer(assetManager = null, config = recCfg)
     }
 
     @SuppressLint("MissingPermission")
@@ -127,7 +129,7 @@ class DuplexAudioEngine(paths: SherpaModelPaths) {
         val source = if (useAec) {
             MediaRecorder.AudioSource.VOICE_COMMUNICATION
         } else {
-            MediaRecorder.AudioSource.VOICE_RECOGNITION
+            MediaRecorder.AudioSource.MIC
         }
         val bufBytes = (minBuf * 2).coerceAtLeast(FRAME_SAMPLES * 2 * 4)
         val record = try {
@@ -180,20 +182,23 @@ class DuplexAudioEngine(paths: SherpaModelPaths) {
         }
 
         running.set(true)
+        Log.i(TAG, "Mic opened: source=$source useAec=$useAec bufBytes=$bufBytes aec=${aec != null} ns=${ns != null}")
         workerThread = Thread({
             val shortBuf = ShortArray(FRAME_SAMPLES)
             val floatBuf = FloatArray(FRAME_SAMPLES)
-            val ringPreRoll = ArrayDeque<FloatArray>() // keep ~256ms before VAD trigger
-            val stream = recognizer.createStream("")
+            val ringPreRoll = ArrayDeque<FloatArray>() // keep ~640ms before VAD trigger
+            val utteranceChunks = ArrayList<FloatArray>()
+            var utteranceSamples = 0
             vad.reset()
 
             var inSpeech = false
+            var prevIsVoice = false
             var speechStartMs = 0L
             var lastVoiceMs = 0L
             var consecVoiceMs = 0L
             var bargedIn = false
-            var lastPartial = ""
             var lastLevelPostMs = 0L
+            var lastDiagLogMs = 0L
             val listenStartMs = System.currentTimeMillis()
             var pauseBeforeSpeakMs = 0L
 
@@ -201,7 +206,10 @@ class DuplexAudioEngine(paths: SherpaModelPaths) {
                 while (running.get() && !released.get()) {
                     val n = record.read(shortBuf, 0, FRAME_SAMPLES)
                     if (n <= 0) {
-                        if (n < 0) break
+                        if (n < 0) {
+                            Log.w(TAG, "AudioRecord.read returned $n; exiting loop")
+                            break
+                        }
                         continue
                     }
 
@@ -223,8 +231,23 @@ class DuplexAudioEngine(paths: SherpaModelPaths) {
 
                     val frameMs = (n * 1000L) / SAMPLE_RATE
                     val chunk = if (n == FRAME_SAMPLES) floatBuf else floatBuf.copyOf(n)
-                    val prob = if (n == FRAME_SAMPLES) vad.compute(chunk) else 0f
-                    val isVoice = prob >= VAD_THRESHOLD
+                    // Use acceptWaveform + isSpeechDetected so both Silero v4 and v5 (512+64 overlap)
+                    // and native hysteresis (neg_threshold = threshold - 0.15f) work reliably.
+                    vad.acceptWaveform(chunk)
+                    while (!vad.empty()) {
+                        vad.pop()
+                    }
+                    val isVoice = vad.isSpeechDetected()
+
+                    if (now - lastDiagLogMs >= 1000L) {
+                        lastDiagLogMs = now
+                        Log.d(TAG, "rms=%.4f vad=$isVoice inSpeech=$inSpeech samples=$utteranceSamples".format(rms))
+                    }
+
+                    if (isVoice != prevIsVoice) {
+                        Log.i(TAG, "VAD state -> $isVoice (rms=%.4f, inSpeech=$inSpeech)".format(rms))
+                        prevIsVoice = isVoice
+                    }
 
                     val speakingNow = isAssistantSpeaking()
                     if (speakingNow && !bargeInEnabled()) {
@@ -241,16 +264,28 @@ class DuplexAudioEngine(paths: SherpaModelPaths) {
                                 inSpeech = true
                                 speechStartMs = now
                                 pauseBeforeSpeakMs = 0L
-                                mainHandler.post { callbacks.onBargeIn() }
+                                Log.i(TAG, "Barge-in triggered (consecMs=$consecVoiceMs rms=%.4f)".format(rms))
+                                mainHandler.post {
+                                    callbacks.onBargeIn()
+                                    if (running.get()) callbacks.onPartial("Hearing speech...")
+                                }
                                 while (ringPreRoll.isNotEmpty()) {
-                                    stream.acceptWaveform(ringPreRoll.removeFirst(), SAMPLE_RATE)
+                                    val pre = ringPreRoll.removeFirst()
+                                    utteranceChunks.add(pre)
+                                    utteranceSamples += pre.size
                                 }
                             } else if (!speakingNow && consecVoiceMs >= SPEECH_START_MIN_MS) {
                                 inSpeech = true
                                 speechStartMs = now
                                 pauseBeforeSpeakMs = (now - listenStartMs).coerceAtLeast(0L)
+                                Log.i(TAG, "Speech start (pauseBeforeSpeakMs=$pauseBeforeSpeakMs preRoll=${ringPreRoll.size})")
+                                mainHandler.post {
+                                    if (running.get()) callbacks.onPartial("Hearing speech...")
+                                }
                                 while (ringPreRoll.isNotEmpty()) {
-                                    stream.acceptWaveform(ringPreRoll.removeFirst(), SAMPLE_RATE)
+                                    val pre = ringPreRoll.removeFirst()
+                                    utteranceChunks.add(pre)
+                                    utteranceSamples += pre.size
                                 }
                             }
                         }
@@ -258,54 +293,71 @@ class DuplexAudioEngine(paths: SherpaModelPaths) {
                         consecVoiceMs = 0L
                     }
 
+                    if (inSpeech && rms >= VOICE_ENERGY_KEEPALIVE_RMS && (!speakingNow || bargeInEnabled())) {
+                        lastVoiceMs = now
+                    }
+
                     if (!inSpeech) {
                         ringPreRoll.addLast(chunk.copyOf())
-                        while (ringPreRoll.size > 8) ringPreRoll.removeFirst()
+                        while (ringPreRoll.size > PRE_ROLL_FRAMES) ringPreRoll.removeFirst()
                         if (manualFinalize.get()) break
                         continue
                     }
 
-                    stream.acceptWaveform(chunk, SAMPLE_RATE)
-                    while (recognizer.isReady(stream)) {
-                        recognizer.decode(stream)
-                    }
-                    val partial = recognizer.getResult(stream).text.trim()
-                    if (partial.isNotEmpty() && partial != lastPartial) {
-                        lastPartial = partial
-                        mainHandler.post {
-                            if (running.get()) callbacks.onPartial(partial)
-                        }
+                    if (utteranceSamples + chunk.size <= MAX_UTTERANCE_SAMPLES) {
+                        val copy = chunk.copyOf()
+                        utteranceChunks.add(copy)
+                        utteranceSamples += copy.size
                     }
 
                     val silenceMs = if (lastVoiceMs > 0L) (now - lastVoiceMs).coerceAtLeast(0L) else 0L
                     val speechDurMs = (now - speechStartMs).coerceAtLeast(0L)
                     if (manualFinalize.get() ||
-                        EndOfTurnDetector.shouldFinalizeTurn(lastPartial, silenceMs, speechDurMs)
+                        utteranceSamples >= MAX_UTTERANCE_SAMPLES ||
+                        (silenceMs >= END_OF_TURN_SILENCE_MS || speechDurMs >= EndOfTurnDetector.MAX_SPEECH_MS)
                     ) {
+                        Log.i(TAG, "Finalizing turn (manual=${manualFinalize.get()} silenceMs=$silenceMs speechDurMs=$speechDurMs samples=$utteranceSamples)")
                         break
                     }
                 }
 
-                if (inSpeech && running.get()) {
-                    stream.inputFinished()
-                    while (recognizer.isReady(stream)) {
-                        recognizer.decode(stream)
+                if (inSpeech && running.get() && utteranceSamples > 0) {
+                    val allSamples = FloatArray(utteranceSamples)
+                    var pos = 0
+                    for (c in utteranceChunks) {
+                        System.arraycopy(c, 0, allSamples, pos, c.size)
+                        pos += c.size
                     }
-                    val finalText = recognizer.getResult(stream).text.trim().ifEmpty { lastPartial }
+                    val t0 = System.currentTimeMillis()
+                    val stream = recognizer.createStream()
+                    val finalText = try {
+                        stream.acceptWaveform(allSamples, SAMPLE_RATE)
+                        recognizer.decode(stream)
+                        recognizer.getResult(stream).text.trim()
+                    } finally {
+                        try {
+                            stream.release()
+                        } catch (_: Exception) {
+                        }
+                    }
+                    val decodeMs = System.currentTimeMillis() - t0
+                    Log.i(TAG, "ParakeetTDT final (${decodeMs}ms, ${allSamples.size} samples): \"$finalText\" (bargedIn=$bargedIn pauseMs=$pauseBeforeSpeakMs)")
                     mainHandler.post {
                         callbacks.onLevel(0f)
                         callbacks.onFinalTurn(finalText, bargedIn, pauseBeforeSpeakMs)
                     }
+                } else {
+                    Log.i(TAG, "Audio loop exited without finalized speech (inSpeech=$inSpeech running=${running.get()} samples=$utteranceSamples)")
                 }
             } catch (e: Exception) {
                 if (running.get()) {
+                    Log.e(TAG, "Audio loop error: ${e.message}", e)
                     mainHandler.post { callbacks.onError(e.message ?: "Audio loop error") }
                 }
             } finally {
                 running.set(false)
                 try {
                     vad.clear()
-                    stream.release()
                 } catch (_: Exception) {
                 }
                 try {
@@ -331,10 +383,18 @@ class DuplexAudioEngine(paths: SherpaModelPaths) {
     }
 
     fun stop() {
+        val t = workerThread
+        workerThread = null
         running.set(false)
         manualFinalize.set(true)
-        workerThread?.interrupt()
-        workerThread = null
+        t?.interrupt()
+        if (t != null && t !== Thread.currentThread()) {
+            try {
+                t.join(400L)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
     }
 
     fun release() {

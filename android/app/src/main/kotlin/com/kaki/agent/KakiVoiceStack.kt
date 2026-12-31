@@ -61,13 +61,13 @@ object KakiVoiceStack {
                 val paths = SherpaAssetProvisioner.ensureProvisioned(appCtx)
                 isCustomKokoro = paths.isCustomKokoro
 
-                phase = "Kokoro"
-                Log.i(TAG, "[$phase] loading ${paths.kokoroModel} (espeak=${paths.kokoroDataDir})")
+                phase = "PocketTTS"
+                Log.i(TAG, "[$phase] loading ${paths.pocketLmMain} (ref=${paths.pocketReferenceWav})")
                 kokoroTts = KokoroTtsEngine(paths, audioPlayer)
-                Log.i(TAG, "[$phase] ready sr=${kokoroTts.sampleRate} speakers=${kokoroTts.numSpeakers}")
+                Log.i(TAG, "[$phase] ready sr=${kokoroTts.sampleRate} custom=$isCustomKokoro")
 
                 phase = "VAD/ASR"
-                Log.i(TAG, "[$phase] loading Silero VAD + Zipformer INT8...")
+                Log.i(TAG, "[$phase] loading Silero VAD + Parakeet-TDT-110M-EN INT8...")
                 duplexAudio = DuplexAudioEngine(paths)
                 Log.i(TAG, "[$phase] ready")
 

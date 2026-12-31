@@ -28,8 +28,8 @@ class Prefs(context: Context) {
             .apply()
 
     var kokoroSpeakerId: Int
-        get() = sp.getInt(KEY_KOKORO_SPEAKER_ID, 0).coerceIn(0, 10)
-        set(value) = sp.edit().putInt(KEY_KOKORO_SPEAKER_ID, value.coerceIn(0, 10)).apply()
+        get() = sp.getInt(KEY_KOKORO_SPEAKER_ID, 3).coerceIn(0, 53)
+        set(value) = sp.edit().putInt(KEY_KOKORO_SPEAKER_ID, value.coerceIn(0, 53)).apply()
 
     var kokoroBaseSpeed: Float
         get() = sp.getFloat(KEY_KOKORO_BASE_SPEED, 1.0f).coerceIn(0.8f, 1.25f)

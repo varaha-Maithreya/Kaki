@@ -7,11 +7,13 @@ package com.kaki.agent.audio
  *    so on-device Kokoro-82M starts synthesizing while the LLM is still streaming tokens.
  */
 class ClauseChunker(
-    private val minClauseChars: Int = 36,
+    private val minClauseChars: Int = 160,
+    private val firstClauseMinChars: Int = 40,
 ) {
     private val raw = StringBuilder()
     private val emittedVisible = StringBuilder()
     private var suppressTrailer = false
+    private var emittedFirstClause = false
     private var scanPos = 0
 
     fun push(delta: String): List<String> {
@@ -76,19 +78,14 @@ class ClauseChunker(
         for (ch in chunk) {
             emittedVisible.append(ch)
             val len = emittedVisible.length
+            val minLen = if (emittedFirstClause) minClauseChars else firstClauseMinChars
             val isSentenceEnd = ch == '.' || ch == '?' || ch == '!' || ch == '\n'
-            val isPauseBreak = (ch == ',' || ch == ';' || ch == ':' || ch == '—') && len >= minClauseChars
-            if (isSentenceEnd && len >= 2) {
+            if (isSentenceEnd && len >= minLen) {
                 val candidate = emittedVisible.toString().trim()
                 if (candidate.isNotEmpty() && !candidate.endsWith("Mr.") && !candidate.endsWith("Dr.") && !candidate.endsWith("e.g.")) {
                     out.add(candidate)
                     emittedVisible.clear()
-                }
-            } else if (isPauseBreak) {
-                val candidate = emittedVisible.toString().trim()
-                if (candidate.isNotEmpty()) {
-                    out.add(candidate)
-                    emittedVisible.clear()
+                    emittedFirstClause = true
                 }
             }
         }

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.media.AudioManager
 import android.net.Uri
 import android.provider.AlarmClock
+import android.provider.CalendarContract
 import android.view.KeyEvent
 import org.json.JSONObject
 
@@ -23,6 +24,8 @@ object PhoneActions {
             "list_apps" -> "Checking apps"
             "open_url" -> "Opening link"
             "media" -> "Media control"
+            "add_calendar_event" -> "Adding calendar event"
+            "read_notifications" -> "Reading notifications"
             "read_screen" -> "Reading screen"
             "tap" -> "Tapping"
             "type" -> "Typing"
@@ -40,6 +43,8 @@ object PhoneActions {
                 "list_apps" -> listApps(context, args)
                 "open_url" -> openUrl(context, args)
                 "media" -> mediaControl(context, args)
+                "add_calendar_event" -> addCalendarEvent(context, args)
+                "read_notifications" -> readNotifications()
                 "read_screen" -> readScreen()
                 "tap" -> tap(args)
                 "type" -> typeText(args)
@@ -192,6 +197,36 @@ object PhoneActions {
             ?: throw IllegalStateException(
                 "Screen control needs Accessibility enabled. Open Settings > Enable Screen Control (Accessibility) on your phone.",
             )
+    }
+
+    private fun addCalendarEvent(context: Context, args: JSONObject): Pair<Boolean, String> {
+        val title = args.optString("title", "").trim().ifEmpty { return false to "Provide an event title." }
+        val intent = Intent(Intent.ACTION_INSERT).apply {
+            data = CalendarContract.Events.CONTENT_URI
+            putExtra(CalendarContract.Events.TITLE, title)
+            val desc = args.optString("description", "").trim()
+            if (desc.isNotEmpty()) putExtra(CalendarContract.Events.DESCRIPTION, desc)
+            val loc = args.optString("location", "").trim()
+            if (loc.isNotEmpty()) putExtra(CalendarContract.Events.EVENT_LOCATION, loc)
+            val beginMs = args.optLong("begin_ms", 0L)
+            if (beginMs > 0L) putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, beginMs)
+            val endMs = args.optLong("end_ms", 0L)
+            if (endMs > 0L) putExtra(CalendarContract.EXTRA_EVENT_END_TIME, endMs)
+            if (args.has("all_day")) {
+                putExtra(CalendarContract.EXTRA_EVENT_ALL_DAY, args.optBoolean("all_day", false))
+            }
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        return true to "Opened calendar event draft: $title"
+    }
+
+    private fun readNotifications(): Pair<Boolean, String> {
+        val svc = requireAccessibility()
+        val (ok, msg) = svc.nav("notifications")
+        if (!ok) return false to msg
+        Thread.sleep(500L)
+        return true to svc.readScreen()
     }
 
     private fun readScreen(): Pair<Boolean, String> {
