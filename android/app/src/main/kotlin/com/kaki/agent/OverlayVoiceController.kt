@@ -8,22 +8,18 @@ import android.media.ToneGenerator
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.ContextCompat
-import com.kaki.agent.audio.ClauseChunker
 import com.kaki.agent.audio.DuplexAudioEngine
-import com.kaki.agent.cognition.AppraisalEngine
-import com.kaki.agent.cognition.BehavioralSignals
-import com.kaki.agent.llm.DirectGeminiClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.util.UUID
 
 /**
- * Persistent multi-turn overlay voice controller powered exclusively by on-device
- * [KakiVoiceStack] (Silero VAD v5 + Streaming Zipformer-20M INT8 + Kokoro-82M INT8
- * + expectation-vs-outcome EMA/OCC appraisal engine). Zero fallbacks.
+ * Persistent multi-turn overlay voice controller powered by on-device [KakiVoiceStack]
+ * and routed directly through [KakiAgentService].
  */
 object OverlayVoiceController {
 
@@ -33,7 +29,6 @@ object OverlayVoiceController {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private val sessionId = UUID.randomUUID().toString().replace("-", "")
 
     @Volatile
     private var active = false
@@ -42,16 +37,58 @@ object OverlayVoiceController {
     @Volatile
     private var isListening = false
     @Volatile
-    private var pendingBargeIn = false
+    private var awaitingServiceTurn = false
     @Volatile
-    private var pendingBargeInRatio = 1.0f
+    private var pendingBargeIn = false
 
-    private var streamJob: Job? = null
     private var initJob: Job? = null
+    private var followUpWatchJob: Job? = null
     private var lastPartial = ""
     private var lastUserWasGoodbye = false
     private var followUpCount = 0
     private var idleCloseRunnable: Runnable? = null
+    private var snapshotListenerRegistered = false
+
+    private val snapshotListener: (AgentRunSnapshot) -> Unit = { snap ->
+        if (active && awaitingServiceTurn && !isListening) {
+            when {
+                snap.isSpeaking -> {
+                    AgentUiBus.update(
+                        AgentVisualState.SPEAKING,
+                        if (snap.stepCount > 0) "Speaking · Step ${snap.stepCount}" else "Speaking...",
+                    )
+                }
+                snap.isRunning -> {
+                    val label = if (snap.stepCount > 0 && !snap.statusLabel.contains("step", ignoreCase = true)) {
+                        "Step ${snap.stepCount} · ${snap.statusLabel.ifBlank { "Working..." }}"
+                    } else {
+                        snap.statusLabel.ifBlank { "Thinking..." }
+                    }
+                    AgentUiBus.update(AgentVisualState.THINKING, label)
+                }
+            }
+            val latestAssistant = snap.turns.lastOrNull { !it.isUser }?.text.orEmpty()
+            if (latestAssistant.isNotBlank() && (snap.isRunning || snap.isSpeaking)) {
+                AgentUiBus.updatePartial(
+                    if (latestAssistant.length > 180) "..." + latestAssistant.takeLast(177) else latestAssistant,
+                )
+            }
+        }
+    }
+
+    private fun registerSnapshotListener() {
+        if (!snapshotListenerRegistered) {
+            snapshotListenerRegistered = true
+            KakiAgentService.addSnapshotListener(snapshotListener)
+        }
+    }
+
+    private fun unregisterSnapshotListener() {
+        if (snapshotListenerRegistered) {
+            snapshotListenerRegistered = false
+            KakiAgentService.removeSnapshotListener(snapshotListener)
+        }
+    }
 
     fun isActive(): Boolean = active
 
@@ -63,7 +100,9 @@ object OverlayVoiceController {
             lastPartial = ""
             lastUserWasGoodbye = false
             followUpCount = 0
+            awaitingServiceTurn = false
             FloatingBubbleController.init(ctx)
+            registerSnapshotListener()
 
             if (Prefs(ctx).wakeWordEnabled) {
                 WakeWordService.sendAction(ctx, WakeWordService.ACTION_PAUSE)
@@ -73,9 +112,11 @@ object OverlayVoiceController {
             AgentUiBus.onBubbleTap = {
                 mainHandler.post {
                     cancelIdleClose()
+                    val snap = KakiAgentService.currentSnapshot()
                     when {
-                        isGenerating || (KakiVoiceStack.ready && KakiVoiceStack.audioPlayer.isPlaying) -> {
-                            stopPlaybackAndStreamLocked()
+                        isGenerating || snap.isRunning || snap.isSpeaking ||
+                            (KakiVoiceStack.ready && KakiVoiceStack.audioPlayer.isPlaying) -> {
+                            stopPlaybackAndStreamLocked(ctx)
                             enterStandbyLocked(ctx, "Stopped · tap to speak")
                         }
                         isListening && lastPartial.isNotBlank() && KakiVoiceStack.ready -> {
@@ -198,8 +239,7 @@ object OverlayVoiceController {
                 override fun onBargeIn() {
                     if (!active) return
                     pendingBargeIn = true
-                    pendingBargeInRatio = KakiVoiceStack.kokoroTts.playbackProgressRatio()
-                    stopPlaybackAndStreamLocked()
+                    stopPlaybackAndStreamLocked(ctx)
                     AgentUiBus.update(AgentVisualState.LISTENING, "Listening...")
                 }
 
@@ -229,24 +269,18 @@ object OverlayVoiceController {
 
     private fun sendPromptLocked(ctx: Context, prompt: String, bargedIn: Boolean, pauseMs: Long) {
         cancelIdleClose()
-        stopPlaybackAndStreamLocked()
+        followUpWatchJob?.cancel()
+        followUpWatchJob = null
         isListening = false
         isGenerating = true
+        awaitingServiceTurn = true
         AgentUiBus.update(AgentVisualState.THINKING, "Thinking...")
         AgentUiBus.updatePartial(prompt)
 
         val prefs = Prefs(ctx)
-        val turnGen = KakiVoiceStack.kokoroTts.startNewTurn()
-        val prosody = KakiVoiceStack.appraisalEngine.toKokoroProsody(
-            prefs.kokoroBaseSpeed,
-            prefs.kokoroSpeakerId,
-        )
-        val appraisalBlock = KakiVoiceStack.appraisalEngine.buildSystemContextBlock()
-        val history = KakiVoiceStack.cognitionStore.recentTurns(12)
-        KakiVoiceStack.cognitionStore.appendTurn(isUser = true, text = prompt)
-
         if (prefs.standaloneMode && prefs.geminiApiKey.isBlank()) {
             isGenerating = false
+            awaitingServiceTurn = false
             enterStandbyLocked(ctx, "Add Gemini API Key in Settings")
             return
         }
@@ -256,158 +290,78 @@ object OverlayVoiceController {
             startListeningLocked(ctx)
         }
 
-        val useLaptop = !prefs.standaloneMode || prefs.laptopBridgeEnabled
-        if (!useLaptop || prefs.standaloneMode) {
-            streamJob = scope.launch {
-                DirectGeminiClient.streamReply(
-                    apiKey = prefs.geminiApiKey,
-                    model = prefs.geminiModel,
-                    agentName = prefs.agentName,
-                    userText = prompt,
-                    history = history,
-                    appraisalBlock = appraisalBlock,
-                    onVisibleText = { text ->
-                        mainHandler.post {
-                            if (active) {
-                                AgentUiBus.updatePartial(
-                                    if (text.length > 180) "..." + text.takeLast(177) else text,
-                                )
-                            }
-                        }
-                    },
-                    onSpeakClause = { clause ->
-                        if (active) {
-                            mainHandler.post {
-                                if (active) AgentUiBus.update(AgentVisualState.SPEAKING, "Speaking...")
-                            }
-                            KakiVoiceStack.kokoroTts.enqueueClause(clause, prosody, turnGen)
-                        }
-                    },
-                    onError = { msg ->
-                        mainHandler.post {
-                            if (!active) return@post
-                            isGenerating = false
-                            KakiVoiceStack.kokoroTts.finishTurn(turnGen)
-                            val rep = KakiVoiceStack.appraisalEngine.evaluateTurn(
-                                BehavioralSignals(bargedIn = bargedIn, toolOrApiError = true),
-                                null,
-                                System.currentTimeMillis(),
-                            )
-                            KakiVoiceStack.cognitionStore.saveState(rep.updatedState)
-                            AgentUiBus.updatePartial(msg)
-                            enterStandbyLocked(ctx, "Error · tap to retry")
-                        }
-                    },
-                    onComplete = { result ->
-                        mainHandler.post {
-                            if (!active) return@post
-                            isGenerating = false
-                            KakiVoiceStack.kokoroTts.finishTurn(turnGen)
-                            KakiVoiceStack.cognitionStore.appendTurn(isUser = false, text = result.spokenText)
-                            val rep = KakiVoiceStack.appraisalEngine.evaluateTurn(
-                                BehavioralSignals(
-                                    bargedIn = bargedIn,
-                                    bargeInProgressRatio = pendingBargeInRatio,
-                                    turnLatencyMs = result.latencyMs,
-                                    userPauseBeforeSpeakMs = pauseMs,
-                                ),
-                                result.evaluation,
-                                System.currentTimeMillis(),
-                            )
-                            KakiVoiceStack.cognitionStore.saveState(rep.updatedState)
-                            KakiVoiceStack.cognitionStore.recordTrace(
-                                System.currentTimeMillis(), prompt, result.spokenText, rep, bargedIn,
-                            )
-                            if (!lastUserWasGoodbye && followUpCount < MAX_AUTO_FOLLOWUPS) {
-                                followUpCount++
-                                if (!isListening) {
-                                    mainHandler.postDelayed({
-                                        if (active && !isListening) startListeningLocked(ctx)
-                                    }, FOLLOW_UP_DELAY_MS)
-                                }
-                            } else {
-                                enterStandbyLocked(ctx, "Tap to speak · ✕ to close")
-                            }
-                        }
-                    },
-                )
+        KakiAgentService.submitPrompt(
+            context = ctx,
+            prompt = prompt,
+            source = PromptSource.OVERLAY,
+            bargedIn = bargedIn,
+            pauseBeforeSpeakMs = pauseMs,
+            onCompleted = { info ->
+                mainHandler.post {
+                    if (!active) return@post
+                    isGenerating = false
+                    awaitingServiceTurn = false
+                    if (info.lastError.isNotBlank()) {
+                        AgentUiBus.updatePartial(info.lastError)
+                        enterStandbyLocked(ctx, "Error · tap to retry")
+                        return@post
+                    }
+                    if (!lastUserWasGoodbye && !info.lastUserWasGoodbye && followUpCount < MAX_AUTO_FOLLOWUPS) {
+                        watchForFollowUpAfterTts(ctx)
+                    } else {
+                        enterStandbyLocked(ctx, "Tap to speak · ✕ to close")
+                    }
+                }
+            },
+        )
+    }
+
+    private fun watchForFollowUpAfterTts(ctx: Context) {
+        followUpWatchJob?.cancel()
+        followUpWatchJob = scope.launch {
+            while (isActive && active) {
+                val snap = KakiAgentService.currentSnapshot()
+                val audioBusy = KakiVoiceStack.ready && (
+                    KakiVoiceStack.kokoroTts.isBusy ||
+                        KakiVoiceStack.audioPlayer.hasPendingWork ||
+                        KakiVoiceStack.audioPlayer.isPlaying
+                    )
+                if (!snap.isRunning && !snap.isSpeaking && !audioBusy) {
+                    break
+                }
+                delay(60L)
             }
-        } else {
-            // Optional laptop bridge: text streamed from laptop, spoken locally via Kokoro.
-            val chunker = ClauseChunker()
-            val fullRaw = StringBuilder()
-            streamJob = scope.launch {
-                KakiClient.streamChat(
-                    serverUrl = prefs.serverUrl,
-                    text = prompt,
-                    sessionId = sessionId,
-                    onText = { chunk ->
-                        val delta = if (fullRaw.isEmpty()) chunk else " $chunk"
-                        fullRaw.append(delta)
-                        val clauses = chunker.push(delta)
-                        for (c in clauses) {
-                            KakiVoiceStack.kokoroTts.enqueueClause(c, prosody, turnGen)
-                        }
-                        mainHandler.post {
-                            if (active) {
-                                val vis = fullRaw.toString()
-                                AgentUiBus.update(AgentVisualState.SPEAKING, "Speaking...")
-                                AgentUiBus.updatePartial(if (vis.length > 180) "..." + vis.takeLast(177) else vis)
-                            }
-                        }
-                    },
-                    onAudio = { _, _ -> /* Ignored: TTS runs strictly on-device via Kokoro-82M */ },
-                    onError = { msg ->
-                        mainHandler.post {
-                            if (!active) return@post
-                            isGenerating = false
-                            KakiVoiceStack.kokoroTts.finishTurn(turnGen)
-                            AgentUiBus.updatePartial(msg)
-                            enterStandbyLocked(ctx, "Bridge error")
-                        }
-                    },
-                    onDone = {
-                        for (c in chunker.finish()) {
-                            KakiVoiceStack.kokoroTts.enqueueClause(c, prosody, turnGen)
-                        }
-                        mainHandler.post {
-                            if (!active) return@post
-                            isGenerating = false
-                            KakiVoiceStack.kokoroTts.finishTurn(turnGen)
-                            val (spoken, eval) = AppraisalEngine.parseAndStripAppraisalTrailer(fullRaw.toString())
-                            KakiVoiceStack.cognitionStore.appendTurn(isUser = false, text = spoken)
-                            val rep = KakiVoiceStack.appraisalEngine.evaluateTurn(
-                                BehavioralSignals(bargedIn = bargedIn, userPauseBeforeSpeakMs = pauseMs),
-                                eval,
-                                System.currentTimeMillis(),
-                            )
-                            KakiVoiceStack.cognitionStore.saveState(rep.updatedState)
-                            if (!isListening && !lastUserWasGoodbye && followUpCount < MAX_AUTO_FOLLOWUPS) {
-                                followUpCount++
-                                startListeningLocked(ctx)
-                            }
-                        }
-                    },
-                )
+            if (!active) return@launch
+            if (!isListening && !lastUserWasGoodbye && followUpCount < MAX_AUTO_FOLLOWUPS) {
+                followUpCount++
+                mainHandler.postDelayed({
+                    if (active && !isListening) startListeningLocked(ctx)
+                }, FOLLOW_UP_DELAY_MS)
+            } else if (!isListening) {
+                enterStandbyLocked(ctx, "Tap to speak · ✕ to close")
             }
         }
     }
 
-    private fun stopPlaybackAndStreamLocked() {
-        streamJob?.cancel()
-        streamJob = null
+    private fun stopPlaybackAndStreamLocked(ctx: Context) {
+        followUpWatchJob?.cancel()
+        followUpWatchJob = null
         isGenerating = false
-        if (KakiVoiceStack.ready) {
-            KakiVoiceStack.kokoroTts.cancel()
-        }
+        awaitingServiceTurn = false
+        KakiAgentService.stopActiveTask(ctx)
     }
 
     private fun cleanupLocked(ctx: Context, resumeWake: Boolean, hidePill: Boolean) {
         active = false
         initJob?.cancel()
         initJob = null
+        followUpWatchJob?.cancel()
+        followUpWatchJob = null
         cancelIdleClose()
+        unregisterSnapshotListener()
         isListening = false
+        isGenerating = false
+        awaitingServiceTurn = false
         lastPartial = ""
         followUpCount = 0
         pendingBargeIn = false
@@ -415,12 +369,14 @@ object OverlayVoiceController {
         if (KakiVoiceStack.ready) {
             KakiVoiceStack.duplexAudio.stop()
         }
-        stopPlaybackAndStreamLocked()
 
         if (hidePill) {
             AgentUiBus.onBubbleTap = null
             AgentUiBus.onBubbleDismiss = null
-            AgentUiBus.update(AgentVisualState.HIDDEN, "")
+            val snap = KakiAgentService.currentSnapshot()
+            if (!snap.isRunning && !snap.isSpeaking) {
+                AgentUiBus.update(AgentVisualState.HIDDEN, "")
+            }
         }
         if (resumeWake && Prefs(ctx).wakeWordEnabled && !AgentUiBus.appInForeground) {
             WakeWordService.sendAction(ctx, WakeWordService.ACTION_RESUME)

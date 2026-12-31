@@ -20,17 +20,12 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
-import com.kaki.agent.audio.ClauseChunker
 import com.kaki.agent.audio.DuplexAudioEngine
-import com.kaki.agent.cognition.AppraisalEngine
-import com.kaki.agent.cognition.BehavioralSignals
-import com.kaki.agent.llm.DirectGeminiClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import java.util.UUID
 
 class KakiAssistSessionService : android.service.voice.VoiceInteractionSessionService() {
     override fun onNewSession(args: Bundle?): android.service.voice.VoiceInteractionSession {
@@ -41,9 +36,8 @@ class KakiAssistSessionService : android.service.voice.VoiceInteractionSessionSe
 private enum class SheetState { IDLE, LISTENING, THINKING, SPEAKING, ERROR }
 
 /**
- * Native Android VoiceInteractionSession bottom sheet powered exclusively by on-device
- * [KakiVoiceStack] (Silero VAD v5 + Streaming Zipformer-20M INT8 + Kokoro-82M INT8
- * + EMA/OCC appraisal engine). Zero fallbacks.
+ * Native Android VoiceInteractionSession bottom sheet powered by on-device [KakiVoiceStack]
+ * and routed directly through [KakiAgentService].
  */
 private class KakiAssistSession(
     private val ctx: Context,
@@ -51,18 +45,58 @@ private class KakiAssistSession(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private val sessionId = UUID.randomUUID().toString().replace("-", "")
 
     private var initJob: Job? = null
-    private var streamJob: Job? = null
 
     private var isListening = false
     private var isGenerating = false
+    private var hasSubmittedTurn = false
     private var isShown = false
+    private var snapshotSubscribed = false
     private var lastPartial = ""
     private var pendingBargeIn = false
-    private var pendingBargeInRatio = 1.0f
     private var currentState = SheetState.IDLE
+
+    private val snapshotListener: (AgentRunSnapshot) -> Unit = { snap ->
+        if (isShown && hasSubmittedTurn && !isListening) {
+            val latestAssistant = snap.turns.lastOrNull { !it.isUser }?.text.orEmpty()
+            val bodyText = latestAssistant.ifBlank { bodyView?.text?.toString().orEmpty() }
+            when {
+                snap.lastError.isNotBlank() && !snap.isRunning -> {
+                    renderState(SheetState.ERROR, "Error", snap.lastError)
+                }
+                snap.isSpeaking -> {
+                    val status = if (snap.stepCount > 0) "Speaking · Step ${snap.stepCount}" else "Speaking..."
+                    renderState(SheetState.SPEAKING, status, bodyText)
+                }
+                snap.isRunning -> {
+                    val status = if (snap.stepCount > 0 && !snap.statusLabel.contains("step", ignoreCase = true)) {
+                        "Step ${snap.stepCount} · ${snap.statusLabel.ifBlank { "Working..." }}"
+                    } else {
+                        snap.statusLabel.ifBlank { "Thinking..." }
+                    }
+                    renderState(SheetState.THINKING, status, bodyText)
+                }
+                else -> {
+                    renderState(SheetState.IDLE, snap.statusLabel.ifBlank { "Ready" }, bodyText)
+                }
+            }
+        }
+    }
+
+    private fun registerSnapshotListener() {
+        if (!snapshotSubscribed) {
+            snapshotSubscribed = true
+            KakiAgentService.addSnapshotListener(snapshotListener)
+        }
+    }
+
+    private fun unregisterSnapshotListener() {
+        if (snapshotSubscribed) {
+            snapshotSubscribed = false
+            KakiAgentService.removeSnapshotListener(snapshotListener)
+        }
+    }
 
     private var cardBg: GradientDrawable? = null
     private var actionBg: GradientDrawable? = null
@@ -230,6 +264,7 @@ private class KakiAssistSession(
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
         isShown = true
+        hasSubmittedTurn = false
         mainHandler.removeCallbacks(autoHideRunnable)
         window?.window?.apply {
             setBackgroundDrawableResource(android.R.color.transparent)
@@ -240,12 +275,14 @@ private class KakiAssistSession(
         if (Prefs(ctx).wakeWordEnabled) {
             WakeWordService.sendAction(ctx, WakeWordService.ACTION_PAUSE)
         }
+        registerSnapshotListener()
         ensureAndListen()
     }
 
     override fun onHide() {
         isShown = false
         mainHandler.removeCallbacks(autoHideRunnable)
+        unregisterSnapshotListener()
         cancelTurn()
         if (Prefs(ctx).wakeWordEnabled && !AgentUiBus.appInForeground) {
             WakeWordService.sendAction(ctx, WakeWordService.ACTION_RESUME)
@@ -256,6 +293,7 @@ private class KakiAssistSession(
     override fun onDestroy() {
         isShown = false
         mainHandler.removeCallbacksAndMessages(null)
+        unregisterSnapshotListener()
         cancelTurn()
         super.onDestroy()
     }
@@ -349,7 +387,6 @@ private class KakiAssistSession(
                 override fun onBargeIn() {
                     if (!isShown) return
                     pendingBargeIn = true
-                    pendingBargeInRatio = KakiVoiceStack.kokoroTts.playbackProgressRatio()
                     stopPlaybackAndStream()
                     renderState(SheetState.LISTENING, "Listening...", "")
                 }
@@ -379,133 +416,36 @@ private class KakiAssistSession(
 
     private fun sendPrompt(prompt: String, bargedIn: Boolean, pauseMs: Long) {
         mainHandler.removeCallbacks(autoHideRunnable)
-        stopPlaybackAndStream()
         isListening = false
         isGenerating = true
+        hasSubmittedTurn = true
         renderState(SheetState.THINKING, "Thinking...", prompt)
 
         val prefs = Prefs(ctx)
-        val turnGen = KakiVoiceStack.kokoroTts.startNewTurn()
-        val prosody = KakiVoiceStack.appraisalEngine.toKokoroProsody(
-            prefs.kokoroBaseSpeed,
-            prefs.kokoroSpeakerId,
-        )
-        val appraisalBlock = KakiVoiceStack.appraisalEngine.buildSystemContextBlock()
-        val history = KakiVoiceStack.cognitionStore.recentTurns(12)
-        KakiVoiceStack.cognitionStore.appendTurn(isUser = true, text = prompt)
-
-        if (prefs.standaloneMode) {
-            if (prefs.geminiApiKey.isBlank()) {
-                isGenerating = false
-                renderState(SheetState.ERROR, "API Key needed", "Add Gemini API Key in Settings or enable Laptop Bridge.")
-                return
-            }
-            streamJob = scope.launch {
-                DirectGeminiClient.streamReply(
-                    apiKey = prefs.geminiApiKey,
-                    model = prefs.geminiModel,
-                    agentName = prefs.agentName,
-                    userText = prompt,
-                    history = history,
-                    appraisalBlock = appraisalBlock,
-                    onVisibleText = { vis ->
-                        mainHandler.post {
-                            if (isShown) {
-                                renderState(
-                                    if (KakiVoiceStack.audioPlayer.isPlaying) SheetState.SPEAKING else SheetState.THINKING,
-                                    if (KakiVoiceStack.audioPlayer.isPlaying) "Speaking..." else "Thinking...",
-                                    vis,
-                                )
-                            }
-                        }
-                    },
-                    onSpeakClause = { clause ->
-                        if (isShown) {
-                            mainHandler.post {
-                                if (isShown) renderState(SheetState.SPEAKING, "Speaking...", bodyView?.text?.toString().orEmpty())
-                            }
-                            KakiVoiceStack.kokoroTts.enqueueClause(clause, prosody, turnGen)
-                        }
-                    },
-                    onError = { msg ->
-                        mainHandler.post {
-                            if (!isShown) return@post
-                            isGenerating = false
-                            KakiVoiceStack.kokoroTts.finishTurn(turnGen)
-                            renderState(SheetState.ERROR, "Error", msg)
-                        }
-                    },
-                    onComplete = { result ->
-                        mainHandler.post {
-                            if (!isShown) return@post
-                            isGenerating = false
-                            KakiVoiceStack.kokoroTts.finishTurn(turnGen)
-                            KakiVoiceStack.cognitionStore.appendTurn(isUser = false, text = result.spokenText)
-                            val rep = KakiVoiceStack.appraisalEngine.evaluateTurn(
-                                BehavioralSignals(
-                                    bargedIn = bargedIn,
-                                    bargeInProgressRatio = pendingBargeInRatio,
-                                    turnLatencyMs = result.latencyMs,
-                                    userPauseBeforeSpeakMs = pauseMs,
-                                ),
-                                result.evaluation,
-                                System.currentTimeMillis(),
-                            )
-                            KakiVoiceStack.cognitionStore.saveState(rep.updatedState)
-                            scheduleAutoHide()
-                        }
-                    },
-                )
-            }
-        } else {
-            val chunker = ClauseChunker()
-            val fullRaw = StringBuilder()
-            streamJob = scope.launch {
-                KakiClient.streamChat(
-                    serverUrl = prefs.serverUrl,
-                    text = prompt,
-                    sessionId = sessionId,
-                    onText = { chunk ->
-                        val delta = if (fullRaw.isEmpty()) chunk else " $chunk"
-                        fullRaw.append(delta)
-                        for (c in chunker.push(delta)) {
-                            KakiVoiceStack.kokoroTts.enqueueClause(c, prosody, turnGen)
-                        }
-                        mainHandler.post {
-                            if (isShown) renderState(SheetState.SPEAKING, "Speaking...", fullRaw.toString())
-                        }
-                    },
-                    onAudio = { _, _ -> },
-                    onError = { msg ->
-                        mainHandler.post {
-                            if (!isShown) return@post
-                            isGenerating = false
-                            KakiVoiceStack.kokoroTts.finishTurn(turnGen)
-                            renderState(SheetState.ERROR, "Bridge error", msg)
-                        }
-                    },
-                    onDone = {
-                        for (c in chunker.finish()) {
-                            KakiVoiceStack.kokoroTts.enqueueClause(c, prosody, turnGen)
-                        }
-                        mainHandler.post {
-                            if (!isShown) return@post
-                            isGenerating = false
-                            KakiVoiceStack.kokoroTts.finishTurn(turnGen)
-                            val (spoken, eval) = AppraisalEngine.parseAndStripAppraisalTrailer(fullRaw.toString())
-                            KakiVoiceStack.cognitionStore.appendTurn(isUser = false, text = spoken)
-                            val rep = KakiVoiceStack.appraisalEngine.evaluateTurn(
-                                BehavioralSignals(bargedIn = bargedIn, userPauseBeforeSpeakMs = pauseMs),
-                                eval,
-                                System.currentTimeMillis(),
-                            )
-                            KakiVoiceStack.cognitionStore.saveState(rep.updatedState)
-                            scheduleAutoHide()
-                        }
-                    },
-                )
-            }
+        if (prefs.standaloneMode && prefs.geminiApiKey.isBlank()) {
+            isGenerating = false
+            renderState(SheetState.ERROR, "API Key needed", "Add Gemini API Key in Settings or enable Laptop Bridge.")
+            return
         }
+
+        KakiAgentService.submitPrompt(
+            context = ctx,
+            prompt = prompt,
+            source = PromptSource.ASSIST,
+            bargedIn = bargedIn,
+            pauseBeforeSpeakMs = pauseMs,
+            onCompleted = { info ->
+                mainHandler.post {
+                    if (!isShown) return@post
+                    isGenerating = false
+                    if (info.lastError.isNotBlank()) {
+                        renderState(SheetState.ERROR, "Error", info.lastError)
+                    } else {
+                        scheduleAutoHide()
+                    }
+                }
+            },
+        )
     }
 
     private fun scheduleAutoHide() {
@@ -557,12 +497,8 @@ private class KakiAssistSession(
     }
 
     private fun stopPlaybackAndStream() {
-        streamJob?.cancel()
-        streamJob = null
         isGenerating = false
-        if (KakiVoiceStack.ready) {
-            KakiVoiceStack.kokoroTts.cancel()
-        }
+        KakiAgentService.stopActiveTask(ctx)
     }
 
     private fun cancelTurn() {
@@ -572,7 +508,6 @@ private class KakiAssistSession(
         isListening = false
         lastPartial = ""
         if (KakiVoiceStack.ready) KakiVoiceStack.duplexAudio.stop()
-        stopPlaybackAndStream()
     }
 
     private fun dp(value: Float): Float = TypedValue.applyDimension(

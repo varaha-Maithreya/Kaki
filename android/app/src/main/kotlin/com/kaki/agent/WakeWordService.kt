@@ -24,17 +24,69 @@ import android.os.VibratorManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import java.io.ByteArrayOutputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
+import com.k2fsa.sherpa.onnx.SileroVadModelConfig
+import com.k2fsa.sherpa.onnx.Vad
+import com.k2fsa.sherpa.onnx.VadModelConfig
+import kotlinx.coroutines.runBlocking
 import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.sqrt
+
+data class WakeMatchResult(val matched: Boolean, val remainingPrompt: String)
+
+object WakeWordMatcher {
+    private val NON_ALNUM_REGEX = Regex("[^a-z0-9\\s]+")
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
+    private fun normalize(text: String): String {
+        return text.lowercase()
+            .replace(NON_ALNUM_REGEX, " ")
+            .replace(WHITESPACE_REGEX, " ")
+            .trim()
+    }
+
+    private fun buildTriggers(agentName: String, aliasesCsv: String): List<String> {
+        val baseTerms = LinkedHashSet<String>()
+        val main = normalize(agentName)
+        if (main.isNotEmpty()) baseTerms.add(main)
+        for (raw in aliasesCsv.split(",")) {
+            val clean = normalize(raw)
+            if (clean.isNotEmpty()) baseTerms.add(clean)
+        }
+        val triggers = LinkedHashSet<String>()
+        for (term in baseTerms) {
+            triggers.add("hey $term")
+            triggers.add("hi $term")
+            triggers.add("ok $term")
+            triggers.add("okay $term")
+            triggers.add(term)
+        }
+        return triggers.sortedWith(compareByDescending<String> { it.length }.thenBy { it })
+    }
+
+    fun match(transcript: String, agentName: String, aliasesCsv: String): WakeMatchResult {
+        val clean = normalize(transcript)
+        if (clean.isEmpty()) return WakeMatchResult(false, "")
+        val triggers = buildTriggers(agentName, aliasesCsv)
+        if (triggers.isEmpty()) return WakeMatchResult(false, "")
+
+        for (trigger in triggers) {
+            val pattern = Regex("\\b${Regex.escape(trigger)}\\b")
+            val hit = pattern.find(clean)
+            if (hit != null) {
+                val after = clean.substring(hit.range.last + 1).trim()
+                val before = clean.substring(0, hit.range.first).trim()
+                val remaining = if (after.isNotEmpty()) after else before
+                return WakeMatchResult(true, remaining)
+            }
+        }
+        return WakeMatchResult(false, "")
+    }
+}
 
 /**
- * Always-on wake-word foreground service using a SINGLE steady AudioRecord loop + 480ms pre-roll
- * ring buffer so the start of "Hey <agent>" is never swallowed and the Android mic indicator
- * never spams on/off. Candidate speech utterances are checked server-side via /api/wake_check.
+ * Always-on wake-word foreground service using a SINGLE steady AudioRecord loop + 480ms float
+ * pre-roll ring buffer, dedicated on-device Silero VAD, and local Parakeet-TDT transcription
+ * via [KakiVoiceStack]. Zero server wake-word fallback and zero Android SpeechRecognizer fallback.
  */
 class WakeWordService : Service() {
 
@@ -155,11 +207,60 @@ class WakeWordService : Service() {
     private fun startCaptureLoop() {
         if (!loopRunning.compareAndSet(false, true)) return
         captureThread = Thread({
+            val initResult = try {
+                runBlocking { KakiVoiceStack.ensureInitialized(applicationContext) }
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                loopRunning.set(false)
+                return@Thread
+            } catch (e: Throwable) {
+                Result.failure(e)
+            }
+
+            if (initResult.isFailure || KakiVoiceStack.vadModelPath.isBlank()) {
+                Log.w(TAG, "Voice stack unavailable for wake word: ${initResult.exceptionOrNull()?.message ?: "missing VAD path"}")
+                loopRunning.set(false)
+                if (!isPaused.get() && !isDestroyedFlag.get()) {
+                    scheduleLoop(3000L)
+                }
+                return@Thread
+            }
+
+            if (isPaused.get() || isDestroyedFlag.get()) {
+                loopRunning.set(false)
+                return@Thread
+            }
+
+            val vadCfg = VadModelConfig().apply {
+                sileroVadModelConfig = SileroVadModelConfig().apply {
+                    model = KakiVoiceStack.vadModelPath
+                    threshold = 0.35f
+                    minSpeechDuration = 0.14f
+                    minSilenceDuration = 0.30f
+                    windowSize = FRAME_SAMPLES
+                    maxSpeechDuration = 10f
+                }
+                sampleRate = SAMPLE_RATE
+                numThreads = 1
+                provider = "cpu"
+                debug = false
+            }
+            val vad = try {
+                Vad(assetManager = null, config = vadCfg)
+            } catch (e: Exception) {
+                Log.w(TAG, "Silero VAD init failed", e)
+                loopRunning.set(false)
+                if (!isPaused.get() && !isDestroyedFlag.get()) {
+                    scheduleLoop(3000L)
+                }
+                return@Thread
+            }
+
             val minBuf = AudioRecord.getMinBufferSize(
                 SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
-            ).coerceAtLeast(FRAME_SAMPLES * 4)
+            ).coerceAtLeast(FRAME_SAMPLES * 2 * 4)
 
             val recorder = try {
                 AudioRecord(
@@ -171,8 +272,14 @@ class WakeWordService : Service() {
                 )
             } catch (e: Exception) {
                 Log.w(TAG, "AudioRecord create failed", e)
+                try {
+                    vad.release()
+                } catch (_: Exception) {
+                }
                 loopRunning.set(false)
-                scheduleLoop(1500L)
+                if (!isPaused.get() && !isDestroyedFlag.get()) {
+                    scheduleLoop(1500L)
+                }
                 return@Thread
             }
 
@@ -181,90 +288,119 @@ class WakeWordService : Service() {
                     recorder.release()
                 } catch (_: Exception) {
                 }
+                try {
+                    vad.release()
+                } catch (_: Exception) {
+                }
                 loopRunning.set(false)
-                scheduleLoop(1500L)
+                if (!isPaused.get() && !isDestroyedFlag.get()) {
+                    scheduleLoop(1500L)
+                }
                 return@Thread
             }
 
-            val buf = ShortArray(FRAME_SAMPLES)
-            val preRoll = ArrayDeque<ByteArray>(PRE_ROLL_FRAMES + 1)
-            val pcmOut = ByteArrayOutputStream(SAMPLE_RATE * 2 * 4)
-
-            var noiseFloor = 180.0
-            var speechRun = 0
+            val shortBuf = ShortArray(FRAME_SAMPLES)
+            val floatBuf = FloatArray(FRAME_SAMPLES)
+            val preRoll = ArrayDeque<FloatArray>(PRE_ROLL_FRAMES + 1)
+            val utteranceChunks = ArrayList<FloatArray>()
+            var utteranceSamples = 0
             var capturing = false
-            var quietRun = 0
-            var capturedFrames = 0
-            var activeFrames = 0
-            var peakRms = 0.0
+            var quietFrames = 0
             var matchedPrompt: String? = null
+            vad.reset()
 
             try {
                 recorder.startRecording()
                 while (loopRunning.get() && !isPaused.get() && !isDestroyedFlag.get()) {
-                    val read = recorder.read(buf, 0, FRAME_SAMPLES)
+                    val read = recorder.read(shortBuf, 0, FRAME_SAMPLES)
                     if (read <= 0) {
-                        Thread.sleep(20L)
+                        if (read < 0) {
+                            Log.w(TAG, "AudioRecord.read returned $read; exiting wake loop")
+                            break
+                        }
+                        Thread.sleep(16L)
                         continue
                     }
 
-                    var sum = 0.0
-                    for (i in 0 until read) {
-                        val s = buf[i].toDouble()
-                        sum += s * s
+                    if (KakiVoiceStack.duplexAudio.isActive || KakiVoiceStack.audioPlayer.isPlaying) {
+                        if (capturing || preRoll.isNotEmpty()) {
+                            capturing = false
+                            quietFrames = 0
+                            utteranceChunks.clear()
+                            utteranceSamples = 0
+                            preRoll.clear()
+                            vad.reset()
+                        }
+                        continue
                     }
-                    val rms = sqrt(sum / read)
-                    val threshold = maxOf(420.0, noiseFloor * 3.0)
-                    val frameBytes = shortsToLittleEndian(buf, read)
+
+                    for (i in 0 until read) {
+                        floatBuf[i] = shortBuf[i] / 32768f
+                    }
+                    val chunk = if (read == FRAME_SAMPLES) floatBuf else floatBuf.copyOf(read)
+
+                    vad.acceptWaveform(chunk)
+                    while (!vad.empty()) {
+                        vad.pop()
+                    }
+                    val isSpeech = vad.isSpeechDetected()
 
                     if (!capturing) {
-                        if (preRoll.size >= PRE_ROLL_FRAMES) {
-                            preRoll.removeFirst()
-                        }
-                        preRoll.addLast(frameBytes)
-
-                        if (rms > threshold) {
-                            speechRun++
-                            if (rms > peakRms) peakRms = rms
-                            if (speechRun >= TRIGGER_FRAMES) {
-                                capturing = true
-                                quietRun = 0
-                                capturedFrames = preRoll.size
-                                activeFrames = speechRun
-                                pcmOut.reset()
-                                for (prev in preRoll) {
-                                    pcmOut.write(prev)
-                                }
-                                preRoll.clear()
-                                speechRun = 0
+                        val copy = chunk.copyOf()
+                        if (isSpeech) {
+                            capturing = true
+                            quietFrames = 0
+                            utteranceChunks.clear()
+                            utteranceSamples = 0
+                            while (preRoll.isNotEmpty()) {
+                                val pre = preRoll.removeFirst()
+                                utteranceChunks.add(pre)
+                                utteranceSamples += pre.size
                             }
+                            utteranceChunks.add(copy)
+                            utteranceSamples += copy.size
                         } else {
-                            noiseFloor = (noiseFloor * 0.96 + rms * 0.04).coerceIn(80.0, 500.0)
-                            if (speechRun > 0) speechRun--
-                            if (speechRun == 0) peakRms = 0.0
+                            if (preRoll.size >= PRE_ROLL_FRAMES) {
+                                preRoll.removeFirst()
+                            }
+                            preRoll.addLast(copy)
                         }
                     } else {
-                        pcmOut.write(frameBytes)
-                        capturedFrames++
-                        if (rms > peakRms) peakRms = rms
-                        if (rms > threshold) {
-                            activeFrames++
-                            quietRun = 0
+                        val copy = chunk.copyOf()
+                        if (utteranceSamples + copy.size <= MAX_UTTERANCE_SAMPLES) {
+                            utteranceChunks.add(copy)
+                            utteranceSamples += copy.size
+                        }
+                        if (isSpeech) {
+                            quietFrames = 0
                         } else {
-                            quietRun++
+                            quietFrames++
                         }
 
-                        if (quietRun >= END_SILENCE_FRAMES || capturedFrames >= MAX_CAPTURE_FRAMES) {
-                            val pcm = pcmOut.toByteArray()
-                            pcmOut.reset()
-                            capturing = false
-                            quietRun = 0
-                            capturedFrames = 0
-                            val hadEnoughSpeech = activeFrames >= MIN_ACTIVE_FRAMES && peakRms >= 550.0
-                            activeFrames = 0
-                            peakRms = 0.0
+                        if (quietFrames >= END_SILENCE_FRAMES || utteranceSamples >= MAX_UTTERANCE_SAMPLES) {
+                            val totalSamples = utteranceSamples
+                            val allSamples = FloatArray(totalSamples)
+                            var pos = 0
+                            for (part in utteranceChunks) {
+                                val toCopy = (part.size).coerceAtMost(totalSamples - pos)
+                                if (toCopy <= 0) break
+                                System.arraycopy(part, 0, allSamples, pos, toCopy)
+                                pos += toCopy
+                            }
 
-                            if (!hadEnoughSpeech || isPaused.get() || isDestroyedFlag.get()) {
+                            capturing = false
+                            quietFrames = 0
+                            utteranceChunks.clear()
+                            utteranceSamples = 0
+                            preRoll.clear()
+                            vad.reset()
+
+                            if (allSamples.size < MIN_SPEECH_SAMPLES ||
+                                isPaused.get() ||
+                                isDestroyedFlag.get() ||
+                                KakiVoiceStack.duplexAudio.isActive ||
+                                KakiVoiceStack.audioPlayer.isPlaying
+                            ) {
                                 continue
                             }
 
@@ -273,22 +409,26 @@ class WakeWordService : Service() {
                                 continue
                             }
 
-                            val wav = wrapWav(pcm, SAMPLE_RATE, 1, 16)
-                            val result = KakiClient.checkWakeWordSync(
-                                serverUrl = prefs.serverUrl,
-                                wavBytes = wav,
-                                agentName = prefs.agentName,
-                                aliases = prefs.wakeAliases,
-                            )
-                            if (result.matched && !isPaused.get() && !isDestroyedFlag.get()) {
+                            val transcript = KakiVoiceStack.duplexAudio.transcribeBuffer(allSamples, SAMPLE_RATE)
+                            val res = WakeWordMatcher.match(transcript, prefs.agentName, prefs.wakeAliases)
+                            Log.i(TAG, "[KakiWake] Heard=\"$transcript\" matched=${res.matched} prompt=\"${res.remainingPrompt}\"")
+
+                            if (res.matched &&
+                                !isPaused.get() &&
+                                !isDestroyedFlag.get() &&
+                                !KakiVoiceStack.duplexAudio.isActive &&
+                                !KakiVoiceStack.audioPlayer.isPlaying
+                            ) {
                                 lastTriggerMs = System.currentTimeMillis()
-                                matchedPrompt = result.prompt
+                                matchedPrompt = res.remainingPrompt
                                 isPaused.set(true)
                                 break
                             }
                         }
                     }
                 }
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
             } catch (e: Exception) {
                 Log.w(TAG, "capture loop error", e)
             } finally {
@@ -298,6 +438,10 @@ class WakeWordService : Service() {
                 }
                 try {
                     recorder.release()
+                } catch (_: Exception) {
+                }
+                try {
+                    vad.release()
                 } catch (_: Exception) {
                 }
                 loopRunning.set(false)
@@ -320,10 +464,12 @@ class WakeWordService : Service() {
         loopRunning.set(false)
         val t = captureThread
         captureThread = null
+        t?.interrupt()
         if (t != null && t !== Thread.currentThread()) {
             try {
                 t.join(600L)
             } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
             }
         }
     }
@@ -412,38 +558,6 @@ class WakeWordService : Service() {
         nm.notify(NOTIFICATION_ID, buildNotification(text))
     }
 
-    private fun shortsToLittleEndian(samples: ShortArray, count: Int): ByteArray {
-        val out = ByteArray(count * 2)
-        var j = 0
-        for (i in 0 until count) {
-            val s = samples[i].toInt()
-            out[j++] = (s and 0xFF).toByte()
-            out[j++] = ((s ushr 8) and 0xFF).toByte()
-        }
-        return out
-    }
-
-    private fun wrapWav(pcm: ByteArray, sampleRate: Int, channels: Int, bitsPerSample: Int): ByteArray {
-        val byteRate = sampleRate * channels * bitsPerSample / 8
-        val blockAlign = channels * bitsPerSample / 8
-        val buf = ByteBuffer.allocate(44 + pcm.size).order(ByteOrder.LITTLE_ENDIAN)
-        buf.put("RIFF".toByteArray(Charsets.US_ASCII))
-        buf.putInt(36 + pcm.size)
-        buf.put("WAVE".toByteArray(Charsets.US_ASCII))
-        buf.put("fmt ".toByteArray(Charsets.US_ASCII))
-        buf.putInt(16)
-        buf.putShort(1) // PCM
-        buf.putShort(channels.toShort())
-        buf.putInt(sampleRate)
-        buf.putInt(byteRate)
-        buf.putShort(blockAlign.toShort())
-        buf.putShort(bitsPerSample.toShort())
-        buf.put("data".toByteArray(Charsets.US_ASCII))
-        buf.putInt(pcm.size)
-        buf.put(pcm)
-        return buf.array()
-    }
-
     companion object {
         private const val TAG = "KakiWake"
         private const val LEGACY_CHANNEL_ID = "kaki_wake_word"
@@ -451,12 +565,11 @@ class WakeWordService : Service() {
         const val NOTIFICATION_ID = 1001
 
         private const val SAMPLE_RATE = 16000
-        private const val FRAME_SAMPLES = 640          // 40ms frames
-        private const val PRE_ROLL_FRAMES = 12         // 480ms pre-roll
-        private const val TRIGGER_FRAMES = 3           // 120ms speech trigger
-        private const val END_SILENCE_FRAMES = 15      // 600ms end-of-utterance silence
-        private const val MAX_CAPTURE_FRAMES = 90      // 3.6s max wake utterance
-        private const val MIN_ACTIVE_FRAMES = 9        // 360ms minimum active speech
+        private const val FRAME_SAMPLES = 512                              // 32ms frames (Silero VAD window)
+        private const val PRE_ROLL_FRAMES = 15                             // 480ms pre-roll
+        private const val END_SILENCE_FRAMES = 20                          // 640ms end-of-utterance silence
+        private const val MAX_UTTERANCE_SAMPLES = (SAMPLE_RATE * 45) / 10  // 4.5s max wake utterance
+        private const val MIN_SPEECH_SAMPLES = SAMPLE_RATE / 4             // 250ms minimum utterance
 
         const val ACTION_START = "com.kaki.agent.WAKE_START"
         const val ACTION_STOP = "com.kaki.agent.WAKE_STOP"

@@ -2,15 +2,21 @@ package com.kaki.agent
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.util.Base64
+import android.util.Log
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -31,6 +37,14 @@ class KakiAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val lastElementsRef = AtomicReference<List<ElementSnap>>(emptyList())
 
+    @Volatile
+    var uiEventCounter: Long = 0L
+        private set
+
+    @Volatile
+    var lastUiEventMs: Long = 0L
+        private set
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
@@ -42,7 +56,139 @@ class KakiAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Screen tree is read on demand for minimal CPU/battery overhead.
+        if (event == null) return
+        val eventPkg = event.packageName?.toString()
+        if (eventPkg == packageName) return
+        lastUiEventMs = SystemClock.uptimeMillis()
+        uiEventCounter = uiEventCounter + 1L
+    }
+
+    fun waitForUiSettle(
+        timeoutMs: Long = 2200L,
+        quietMs: Long = 350L,
+        baselineCounter: Long = uiEventCounter,
+    ): Boolean {
+        val safeTimeout = timeoutMs.coerceAtLeast(0L)
+        val safeQuiet = quietMs.coerceAtLeast(50L)
+        val start = SystemClock.uptimeMillis()
+        val deadline = start + safeTimeout
+        val noEventGraceMs = (safeQuiet * 2L).coerceAtMost(safeTimeout)
+
+        while (true) {
+            val now = SystemClock.uptimeMillis()
+            val sawEvent = uiEventCounter > baselineCounter
+            if (sawEvent) {
+                val last = lastUiEventMs
+                val quietElapsed = if (last > 0L) (now - last).coerceAtLeast(0L) else safeQuiet
+                if (quietElapsed >= safeQuiet) {
+                    return true
+                }
+            } else if (now - start >= noEventGraceMs) {
+                return false
+            }
+
+            if (now >= deadline) {
+                return false
+            }
+
+            val sleepMs = (deadline - now).coerceIn(1L, 40L)
+            try {
+                Thread.sleep(sleepMs)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return false
+            }
+        }
+    }
+
+    fun lastElementCount(): Int = lastElementsRef.get().size
+
+    fun captureScreenshotJpegBase64(maxWidth: Int = 720, jpegQuality: Int = 65): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            Log.w(TAG, "captureScreenshotJpegBase64 called on main thread; skipping")
+            return null
+        }
+
+        val targetMaxW = maxWidth.coerceAtLeast(160)
+        val quality = jpegQuality.coerceIn(10, 95)
+        val latch = CountDownLatch(1)
+        val resultRef = AtomicReference<String?>(null)
+
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        val hardwareBuffer = screenshot.hardwareBuffer
+                        var hwBitmap: Bitmap? = null
+                        var softBitmap: Bitmap? = null
+                        var scaledBitmap: Bitmap? = null
+                        try {
+                            hwBitmap = Bitmap.wrapHardwareBuffer(hardwareBuffer, screenshot.colorSpace)
+                            if (hwBitmap != null) {
+                                softBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                            }
+                            if (softBitmap != null) {
+                                scaledBitmap = if (softBitmap.width > targetMaxW) {
+                                    val scale = targetMaxW.toFloat() / softBitmap.width.toFloat()
+                                    val targetH = (softBitmap.height * scale).toInt().coerceAtLeast(1)
+                                    Bitmap.createScaledBitmap(softBitmap, targetMaxW, targetH, true)
+                                } else {
+                                    softBitmap
+                                }
+                                val baos = ByteArrayOutputStream()
+                                if (scaledBitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)) {
+                                    resultRef.set(Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP))
+                                }
+                            }
+                        } catch (e: Throwable) {
+                            Log.w(TAG, "Screenshot processing failed", e)
+                        } finally {
+                            try {
+                                if (scaledBitmap != null && scaledBitmap !== softBitmap && !scaledBitmap.isRecycled) {
+                                    scaledBitmap.recycle()
+                                }
+                            } catch (_: Exception) {
+                            }
+                            try {
+                                if (softBitmap != null && !softBitmap.isRecycled) {
+                                    softBitmap.recycle()
+                                }
+                            } catch (_: Exception) {
+                            }
+                            try {
+                                if (hwBitmap != null && !hwBitmap.isRecycled) {
+                                    hwBitmap.recycle()
+                                }
+                            } catch (_: Exception) {
+                            }
+                            try {
+                                hardwareBuffer.close()
+                            } catch (_: Exception) {
+                            }
+                            latch.countDown()
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        Log.w(TAG, "takeScreenshot failed with errorCode=$errorCode")
+                        latch.countDown()
+                    }
+                },
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "takeScreenshot invocation failed", e)
+            return null
+        }
+
+        return try {
+            if (latch.await(3000L, TimeUnit.MILLISECONDS)) resultRef.get() else null
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            null
+        }
     }
 
     override fun onInterrupt() {}
@@ -81,7 +227,7 @@ class KakiAccessibilityService : AccessibilityService() {
         return active
     }
 
-    fun readScreen(maxElements: Int = 65): String {
+    fun readScreen(maxElements: Int = 140): String {
         val root = activeAppRoot() ?: return "Screen unavailable (no active window)."
         val dm = resources.displayMetrics
         val screenW = dm.widthPixels
@@ -103,8 +249,9 @@ class KakiAccessibilityService : AccessibilityService() {
 
             val text = node.text?.toString()?.trim().orEmpty().replace("\n", " ").take(80)
             val desc = node.contentDescription?.toString()?.trim().orEmpty().replace("\n", " ").take(80)
+            val viewIdSuffix = node.viewIdResourceName?.substringAfterLast('/')?.trim().orEmpty().take(32)
             val clsRaw = node.className?.toString().orEmpty()
-            val shortCls = shortType(clsRaw, node.isEditable, node.isClickable)
+            val shortCls = shortType(clsRaw, node.isEditable, node.isClickable, node.isScrollable)
             val interesting = onScreen && (
                 node.isClickable ||
                     node.isEditable ||
@@ -114,10 +261,10 @@ class KakiAccessibilityService : AccessibilityService() {
                     desc.isNotEmpty()
                 )
 
-            // Skip redundant empty clickable containers that only wrap labeled children if we're tight,
-            // but keep labeled/editable/scrollable nodes for crisp interaction.
+            // Skip redundant empty clickable containers that only wrap labeled children,
+            // while retaining labeled, editable, checkable, and scrollable nodes.
             val hasLabel = text.isNotEmpty() || desc.isNotEmpty()
-            val emit = interesting && (hasLabel || node.isEditable || node.isCheckable)
+            val emit = interesting && (hasLabel || node.isEditable || node.isCheckable || node.isScrollable)
             if (emit) {
                 val id = snaps.size + 1
                 val snap = ElementSnap(
@@ -137,13 +284,15 @@ class KakiAccessibilityService : AccessibilityService() {
                     desc.isNotEmpty() -> "\"$desc\""
                     else -> ""
                 }
+                val idTag = if (viewIdSuffix.isNotEmpty()) " #$viewIdSuffix" else ""
                 val flags = buildString {
                     if (node.isEditable) append(" edit")
                     if (node.isClickable) append(" tap")
+                    if (node.isScrollable) append(" scroll")
                     if (node.isFocused) append(" focused")
                     if (node.isCheckable) append(if (node.isChecked) " checked" else " unchecked")
                 }
-                lines.add("[$id] $shortCls $label (${rect.centerX()},${rect.centerY()})$flags".trim())
+                lines.add("[$id] $shortCls $label (${rect.centerX()},${rect.centerY()})$idTag$flags".trim())
             }
 
             for (i in 0 until node.childCount) {
@@ -475,7 +624,7 @@ class KakiAccessibilityService : AccessibilityService() {
         return walk(root, 0)
     }
 
-    private fun shortType(cls: String, editable: Boolean, clickable: Boolean): String {
+    private fun shortType(cls: String, editable: Boolean, clickable: Boolean, scrollable: Boolean): String {
         val lower = cls.lowercase()
         return when {
             editable || lower.contains("edittext") -> "input"
@@ -484,11 +633,15 @@ class KakiAccessibilityService : AccessibilityService() {
             lower.contains("checkbox") -> "check"
             lower.contains("imageview") || lower.contains("imagebutton") -> "img"
             clickable -> "btn"
+            scrollable || lower.contains("recyclerview") || lower.contains("scrollview") ||
+                lower.contains("listview") || lower.contains("viewpager") -> "list"
             else -> "txt"
         }
     }
 
     companion object {
+        private const val TAG = "KakiAccessibility"
+
         @Volatile
         var instance: KakiAccessibilityService? = null
             private set

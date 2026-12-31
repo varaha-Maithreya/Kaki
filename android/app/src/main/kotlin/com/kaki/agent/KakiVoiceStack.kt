@@ -34,6 +34,10 @@ object KakiVoiceStack {
     var initError: String = ""
         private set
 
+    @Volatile
+    var vadModelPath: String = ""
+        private set
+
     lateinit var cognitionStore: CognitionStore
         private set
     lateinit var appraisalEngine: AppraisalEngine
@@ -59,6 +63,7 @@ object KakiVoiceStack {
                 phase = "Provision"
                 Log.i(TAG, "[$phase] ensuring bundled ONNX assets...")
                 val paths = SherpaAssetProvisioner.ensureProvisioned(appCtx)
+                vadModelPath = paths.vadModel
                 isCustomKokoro = paths.isCustomKokoro
 
                 phase = "PocketTTS"

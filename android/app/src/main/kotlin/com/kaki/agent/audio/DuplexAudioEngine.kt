@@ -58,6 +58,7 @@ class DuplexAudioEngine(paths: SherpaModelPaths) {
     private var workerThread: Thread? = null
 
     private val vad: Vad
+    private val recognizerLock = Any()
     private val recognizer: OfflineRecognizer
 
     val isActive: Boolean
@@ -329,17 +330,7 @@ class DuplexAudioEngine(paths: SherpaModelPaths) {
                         pos += c.size
                     }
                     val t0 = System.currentTimeMillis()
-                    val stream = recognizer.createStream()
-                    val finalText = try {
-                        stream.acceptWaveform(allSamples, SAMPLE_RATE)
-                        recognizer.decode(stream)
-                        recognizer.getResult(stream).text.trim()
-                    } finally {
-                        try {
-                            stream.release()
-                        } catch (_: Exception) {
-                        }
-                    }
+                    val finalText = transcribeBuffer(allSamples, SAMPLE_RATE)
                     val decodeMs = System.currentTimeMillis() - t0
                     Log.i(TAG, "ParakeetTDT final (${decodeMs}ms, ${allSamples.size} samples): \"$finalText\" (bargedIn=$bargedIn pauseMs=$pauseBeforeSpeakMs)")
                     mainHandler.post {
@@ -378,6 +369,25 @@ class DuplexAudioEngine(paths: SherpaModelPaths) {
         }
     }
 
+    fun transcribeBuffer(samples: FloatArray, sampleRate: Int = SAMPLE_RATE): String {
+        if (released.get() || samples.isEmpty()) return ""
+        val rate = if (sampleRate > 0) sampleRate else SAMPLE_RATE
+        return synchronized(recognizerLock) {
+            if (released.get()) return@synchronized ""
+            val stream = recognizer.createStream()
+            try {
+                stream.acceptWaveform(samples, rate)
+                recognizer.decode(stream)
+                recognizer.getResult(stream).text.trim()
+            } finally {
+                try {
+                    stream.release()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
     fun finishTurnEarly() {
         manualFinalize.set(true)
     }
@@ -404,9 +414,11 @@ class DuplexAudioEngine(paths: SherpaModelPaths) {
                 vad.release()
             } catch (_: Exception) {
             }
-            try {
-                recognizer.release()
-            } catch (_: Exception) {
+            synchronized(recognizerLock) {
+                try {
+                    recognizer.release()
+                } catch (_: Exception) {
+                }
             }
         }
     }
