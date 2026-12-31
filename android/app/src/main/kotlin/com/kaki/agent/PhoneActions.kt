@@ -118,7 +118,7 @@ object PhoneActions {
         val infos = pm.queryIntentActivities(mainIntent, 0)
         return infos.mapNotNull { ri ->
             val pkg = ri.activityInfo?.packageName ?: return@mapNotNull null
-            val label = ri.loadLabel(pm)?.toString()?.trim().orEmpty().ifEmpty { pkg }
+            val label = ri.loadLabel(pm).toString().trim().ifEmpty { pkg }
             label to pkg
         }.distinctBy { it.second }.sortedBy { it.first.lowercase() }
     }

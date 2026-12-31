@@ -137,14 +137,26 @@ class AppraisalAndTurnTests {
 
     @Test
     fun clause_chunker_streams_sentences_and_suppresses_appraisal_trailer() {
-        val chunker = ClauseChunker()
-        val c1 = chunker.push("Okay, got it. ")
-        assertEquals(listOf("Okay, got it."), c1)
-        val c2 = chunker.push("Let's run Kokoro locally.\n<APPRAI")
-        assertEquals(listOf("Let's run Kokoro locally."), c2)
-        val c3 = chunker.push("SAL_JSON>{\"gc\":0.5}</APPRAISAL_JSON>")
-        assertTrue(c3.isEmpty())
-        val tail = chunker.finish()
-        assertTrue(tail.isEmpty())
+        // Default cohesive sentence-merging (firstClauseMinChars = 40, minClauseChars = 160).
+        val defaultChunker = ClauseChunker()
+        assertTrue(defaultChunker.push("Okay, got it. ").isEmpty())
+        val mergedFirst = defaultChunker.push("Let's run Kokoro locally.\n<APPRAI")
+        assertEquals(listOf("Okay, got it. Let's run Kokoro locally."), mergedFirst)
+        assertTrue(defaultChunker.push("SAL_JSON>{\"gc\":0.5}</APPRAISAL_JSON>").isEmpty())
+        assertTrue(defaultChunker.finish().isEmpty())
+
+        // Subsequent short sentence after first emission stays buffered below minClauseChars = 160 until finish().
+        val mergingChunker = ClauseChunker()
+        val first = mergingChunker.push("This first sentence is definitely long enough to flush right now. ")
+        assertEquals(listOf("This first sentence is definitely long enough to flush right now."), first)
+        assertTrue(mergingChunker.push("Short follow-up. ").isEmpty())
+        assertEquals(listOf("Short follow-up."), mergingChunker.finish())
+
+        // Low-threshold chunker emits short sentences immediately while still suppressing split trailer.
+        val eagerChunker = ClauseChunker(minClauseChars = 16, firstClauseMinChars = 10)
+        assertEquals(listOf("Okay, got it."), eagerChunker.push("Okay, got it. "))
+        assertEquals(listOf("Let's run Kokoro locally."), eagerChunker.push("Let's run Kokoro locally.\n<APPRAI"))
+        assertTrue(eagerChunker.push("SAL_JSON>{\"gc\":0.5}</APPRAISAL_JSON>").isEmpty())
+        assertTrue(eagerChunker.finish().isEmpty())
     }
 }
