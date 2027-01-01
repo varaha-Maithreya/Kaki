@@ -404,7 +404,7 @@ class MainActivity : ComponentActivity() {
                                 KakiVoiceStack.kokoroTts.speakTestPhrase(prosody) { err ->
                                     mainHandler.post { callback(err) }
                                 }
-                                callback("Streaming local Pocket TTS audio (Studio reference)...")
+                                callback("Streaming local Pocket TTS audio (Dual-Register Jasmine)...")
                             }
                         },
                         onPreviewBubble = {
@@ -1368,7 +1368,7 @@ private fun SettingsDialog(
             ) {
                 SectionLabel("On-Device Voice (S25)")
                 Text(
-                    if (customKokoro) "Voice: Custom Pocket TTS reference active" else "Voice: Pocket TTS FP32 (Studio reference)",
+                    if (customKokoro) "Voice: Custom Pocket TTS reference active" else "Voice: Pocket TTS FP32 (Dual-Register Jasmine)",
                     color = Color(0xFF23E08A),
                     fontSize = 12.sp,
                 )

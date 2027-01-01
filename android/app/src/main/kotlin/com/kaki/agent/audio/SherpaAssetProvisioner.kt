@@ -14,6 +14,7 @@ data class SherpaModelPaths(
     val pocketVocabJson: String,
     val pocketTokenScoresJson: String,
     val pocketReferenceWav: String,
+    val pocketReferenceEnergeticWav: String,
     val isCustomKokoro: Boolean,
     val asrEncoder: String,
     val asrDecoder: String,
@@ -31,7 +32,7 @@ data class SherpaModelPaths(
  */
 object SherpaAssetProvisioner {
 
-    private const val SENTINEL_NAME = ".provisioned_v7"
+    private const val SENTINEL_NAME = ".provisioned_v8"
     private const val CUSTOM_OVERRIDE_MARKER = "custom_override"
 
     fun ensureProvisioned(context: Context): SherpaModelPaths {
@@ -55,6 +56,7 @@ object SherpaAssetProvisioner {
         val vocabJson = File(pocketDir, "vocab.json")
         val tokenScoresJson = File(pocketDir, "token_scores.json")
         val referenceWav = File(pocketDir, "reference.wav")
+        val referenceEnergeticWav = File(pocketDir, "reference_energetic.wav")
 
         val allPresent = sentinel.exists()
             && vadModel.exists()
@@ -70,6 +72,7 @@ object SherpaAssetProvisioner {
             && vocabJson.exists()
             && tokenScoresJson.exists()
             && referenceWav.exists()
+            && (hasCustomVoice || referenceEnergeticWav.exists())
 
         if (!allPresent) {
             if (legacyKokoroDir.exists()) {
@@ -100,6 +103,7 @@ object SherpaAssetProvisioner {
             pocketVocabJson = vocabJson.absolutePath,
             pocketTokenScoresJson = tokenScoresJson.absolutePath,
             pocketReferenceWav = referenceWav.absolutePath,
+            pocketReferenceEnergeticWav = referenceEnergeticWav.absolutePath,
             isCustomKokoro = hasCustomVoice,
             asrEncoder = asrEncoder.absolutePath,
             asrDecoder = asrDecoder.absolutePath,

@@ -10,8 +10,8 @@ android {
     applicationId = "com.kaki.agent"
     minSdk = 26
     targetSdk = 35
-    versionCode = 14
-    versionName = "2.11"
+    versionCode = 15
+    versionName = "2.12"
 
     ndk {
       abiFilters += listOf("arm64-v8a")

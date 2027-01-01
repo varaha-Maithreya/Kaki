@@ -1,5 +1,6 @@
 package com.kaki.agent
 
+import com.kaki.agent.audio.KokoroTtsEngine
 import com.kaki.agent.llm.AgentContinuationPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -119,6 +120,35 @@ class AgentCoreTests {
                 userText = "Hi",
                 executedToolCount = 0,
                 hasActiveTask = false,
+            ),
+        )
+    }
+
+    @Test
+    fun dualRegisterVoice_selectsEnergeticOnlyWhenEngaged() {
+        assertTrue(KokoroTtsEngine.shouldUseEnergeticVoice("engaged"))
+        assertTrue(KokoroTtsEngine.shouldUseEnergeticVoice("ENGAGED"))
+        assertFalse(KokoroTtsEngine.shouldUseEnergeticVoice("calm"))
+        assertFalse(KokoroTtsEngine.shouldUseEnergeticVoice("repair"))
+        assertFalse(KokoroTtsEngine.shouldUseEnergeticVoice("grounded"))
+        assertFalse(KokoroTtsEngine.shouldUseEnergeticVoice("curious"))
+    }
+
+    @Test
+    fun dualRegisterVoice_padsEnergeticSentenceOnsetsWithEllipsis() {
+        assertEquals(
+            "What would you like to do?",
+            KokoroTtsEngine.prepareTextForRegister("What would you like to do?", useEnergetic = false),
+        )
+        assertEquals(
+            "... What would you like to do?",
+            KokoroTtsEngine.prepareTextForRegister("What would you like to do?", useEnergetic = true),
+        )
+        assertEquals(
+            "... Two options visible. ... What would you like to do next?",
+            KokoroTtsEngine.prepareTextForRegister(
+                "Two options visible. What would you like to do next?",
+                useEnergetic = true,
             ),
         )
     }

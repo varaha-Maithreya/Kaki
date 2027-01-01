@@ -61,6 +61,8 @@ class KokoroTtsEngine(
 
     private val refAudio: FloatArray
     private val refSampleRate: Int
+    private val energeticRefAudio: FloatArray
+    private val energeticRefSampleRate: Int
     private val diagWavFile: File
     private val tts: OfflineTts
 
@@ -75,6 +77,16 @@ class KokoroTtsEngine(
         val (loadedSamples, loadedRate) = loadPcm16Wav(refFile)
         refAudio = loadedSamples
         refSampleRate = loadedRate
+
+        val energeticFile = File(paths.pocketReferenceEnergeticWav)
+        if (energeticFile.exists()) {
+            val (engSamples, engRate) = loadPcm16Wav(energeticFile)
+            energeticRefAudio = engSamples
+            energeticRefSampleRate = engRate
+        } else {
+            energeticRefAudio = refAudio
+            energeticRefSampleRate = refSampleRate
+        }
 
         val pocketCfg = OfflineTtsPocketModelConfig().apply {
             lmFlow = paths.pocketLmFlow
@@ -99,7 +111,7 @@ class KokoroTtsEngine(
         tts = OfflineTts(assetManager = null, config = config)
         numSpeakers = tts.numSpeakers().coerceAtLeast(1)
         sampleRate = tts.sampleRate().coerceAtLeast(24000)
-        // Warm Pocket TTS voice embedding cache so the first spoken turn has no cold encoder stall.
+        // Warm Pocket TTS voice embedding cache for both warm and energetic registers.
         try {
             val warmCfg = GenerationConfig().apply {
                 this.speed = 1.0f
@@ -111,14 +123,30 @@ class KokoroTtsEngine(
                     "chunk_size" to "25",
                     "temperature" to "0.55",
                     "seed" to "42",
-                    "max_reference_audio_len" to "7.0",
+                    "max_reference_audio_len" to MAX_REF_AUDIO_LEN,
                 )
             }
             tts.generateWithConfig("Hello.", warmCfg)
+            if (energeticRefAudio !== refAudio) {
+                val engWarmCfg = GenerationConfig().apply {
+                    this.speed = 1.0f
+                    this.silenceScale = 1.0f
+                    this.referenceAudio = energeticRefAudio
+                    this.referenceSampleRate = energeticRefSampleRate
+                    this.numSteps = 5
+                    this.extra = mapOf(
+                        "chunk_size" to "25",
+                        "temperature" to "0.55",
+                        "seed" to "42",
+                        "max_reference_audio_len" to MAX_REF_AUDIO_LEN,
+                    )
+                }
+                tts.generateWithConfig("... Hello.", engWarmCfg)
+            }
         } catch (e: Throwable) {
             Log.w(TAG, "Voice cache warmup skipped: ${e.message ?: e::class.java.simpleName}")
         }
-        Log.i(TAG, "Pocket TTS FP32 initialized: sr=$sampleRate refSr=$refSampleRate refSamples=${refAudio.size} custom=$isCustomModel")
+        Log.i(TAG, "Pocket TTS FP32 initialized: sr=$sampleRate refSr=$refSampleRate refSamples=${refAudio.size} energeticSamples=${energeticRefAudio.size} custom=$isCustomModel")
     }
 
     fun startNewTurn(): Int {
@@ -152,7 +180,7 @@ class KokoroTtsEngine(
     fun speakTestPhrase(prosody: KokoroProsody, onError: ((String) -> Unit)? = null) {
         val gen = startNewTurn()
         enqueueClause(
-            "Hey! On-device Pocket speech synthesis with your Sesame reference voice is working locally on your phone.",
+            "Hey! On-device dual-register Jasmine voice synthesis is running locally on your phone.",
             prosody,
             gen,
             onError,
@@ -204,6 +232,11 @@ class KokoroTtsEngine(
                 var firstChunkMs = -1L
                 var chunkCount = 0
                 var streamedSamples = 0
+                val useEnergetic = shouldUseEnergeticVoice(task.prosody.registerLabel)
+                val activeRefAudio = if (useEnergetic) energeticRefAudio else refAudio
+                val activeRefSampleRate = if (useEnergetic) energeticRefSampleRate else refSampleRate
+                val synthText = prepareTextForRegister(task.text, useEnergetic)
+                val voiceLabel = if (useEnergetic) "energetic" else "warm"
                 val speed = task.prosody.speed.coerceIn(0.8f, 1.25f)
                 val wordCount = task.text.split(Regex("\\s+")).count { it.isNotEmpty() }
                 val maxFrames = ceil((wordCount * 1.4 / 3.0 + 2.5) * 12.5).toInt().coerceIn(28, 250)
@@ -211,14 +244,14 @@ class KokoroTtsEngine(
                 val genCfg = GenerationConfig().apply {
                     this.speed = speed
                     this.silenceScale = 1.0f
-                    this.referenceAudio = refAudio
-                    this.referenceSampleRate = refSampleRate
+                    this.referenceAudio = activeRefAudio
+                    this.referenceSampleRate = activeRefSampleRate
                     this.numSteps = 5
                     this.extra = mapOf(
                         "chunk_size" to "25",
                         "temperature" to "0.55",
                         "seed" to turnSeed.toString(),
-                        "max_reference_audio_len" to "7.0",
+                        "max_reference_audio_len" to MAX_REF_AUDIO_LEN,
                         "max_frames" to maxFrames.toString(),
                         "frames_after_eos" to framesAfterEos.toString(),
                     )
@@ -258,20 +291,20 @@ class KokoroTtsEngine(
                         return 1
                     }
                 }
-                val audio = tts.generateWithConfigAndCallback(task.text, genCfg, streamCallback)
+                val audio = tts.generateWithConfigAndCallback(synthText, genCfg, streamCallback)
                 if (task.generation != generation.get()) continue
                 lastSynthesisMs = System.currentTimeMillis() - t0
                 if (streamedSamples > 0) {
                     emittedClausesInTurn++
                     writeDiagWav(diagPcm.toByteArray(), sampleRate)
-                    Log.i(TAG, "Streamed $streamedSamples samples ($chunkCount chunks) firstChunk=${firstChunkMs}ms total=${lastSynthesisMs}ms sr=$sampleRate seed=$turnSeed")
+                    Log.i(TAG, "Streamed $streamedSamples samples ($chunkCount chunks) firstChunk=${firstChunkMs}ms total=${lastSynthesisMs}ms sr=$sampleRate seed=$turnSeed reg=${task.prosody.registerLabel} voice=$voiceLabel")
                 } else if (audio.samples.isNotEmpty()) {
                     maybeInsertInterClausePause()
                     emittedClausesInTurn++
                     val pcm = floatToPcm16Le(audio.samples)
                     writeDiagWav(pcm, audio.sampleRate)
                     audioPlayer.enqueue(pcm, audio.sampleRate)
-                    Log.i(TAG, "Synthesized ${audio.samples.size} samples in ${lastSynthesisMs}ms (sr=${audio.sampleRate} seed=$turnSeed)")
+                    Log.i(TAG, "Synthesized ${audio.samples.size} samples in ${lastSynthesisMs}ms (sr=${audio.sampleRate} seed=$turnSeed reg=${task.prosody.registerLabel} voice=$voiceLabel)")
                 } else {
                     val msg = "Pocket TTS returned 0 samples"
                     lastError = msg
@@ -403,5 +436,17 @@ class KokoroTtsEngine(
     companion object {
         private const val TAG = "KakiPocketTts"
         private const val INTER_CLAUSE_PAUSE_MS = 220
+        private const val MAX_REF_AUDIO_LEN = "10.5"
+        private val INTERNAL_SENTENCE_BREAK = Regex("(?<!\\.)([.!?])\\s+(?!\\.\\.\\.)")
+
+        fun shouldUseEnergeticVoice(registerLabel: String): Boolean =
+            registerLabel.equals("engaged", ignoreCase = true)
+
+        fun prepareTextForRegister(text: String, useEnergetic: Boolean): String {
+            if (!useEnergetic || text.isBlank()) return text
+            val trimmed = text.trim()
+            val withLead = if (trimmed.startsWith("...")) trimmed else "... $trimmed"
+            return INTERNAL_SENTENCE_BREAK.replace(withLead, "$1 ... ")
+        }
     }
 }
