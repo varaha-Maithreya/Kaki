@@ -204,13 +204,6 @@ object OverlayVoiceController {
         }
     }
 
-    private fun isGoodbyePhrase(text: String): Boolean {
-        val cleaned = text.lowercase().trim(' ', ',', '.', '?', '!')
-        if (cleaned.isEmpty()) return false
-        val endings = listOf("thanks", "thank you", "stop", "bye", "goodbye", "close", "done", "cancel")
-        return endings.any { cleaned == it || cleaned.endsWith(" $it") }
-    }
-
     private fun startListeningLocked(ctx: Context) {
         if (!KakiVoiceStack.ready) return
         cancelIdleClose()
@@ -252,7 +245,7 @@ object OverlayVoiceController {
                         enterStandbyLocked(ctx, "Tap to speak · ✕ to close")
                         return
                     }
-                    lastUserWasGoodbye = isGoodbyePhrase(clean)
+                    lastUserWasGoodbye = false
                     val wasBarge = bargedIn || pendingBargeIn
                     pendingBargeIn = false
                     sendPromptLocked(ctx, clean, wasBarge, pauseBeforeSpeakMs)
@@ -306,7 +299,8 @@ object OverlayVoiceController {
                         enterStandbyLocked(ctx, "Error · tap to retry")
                         return@post
                     }
-                    if (!lastUserWasGoodbye && !info.lastUserWasGoodbye && followUpCount < MAX_AUTO_FOLLOWUPS) {
+                    lastUserWasGoodbye = info.lastUserWasGoodbye
+                    if (!info.lastUserWasGoodbye && followUpCount < MAX_AUTO_FOLLOWUPS) {
                         watchForFollowUpAfterTts(ctx)
                     } else {
                         enterStandbyLocked(ctx, "Tap to speak · ✕ to close")

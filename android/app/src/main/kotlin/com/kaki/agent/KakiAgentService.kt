@@ -424,6 +424,8 @@ class KakiAgentService : Service() {
                                 rep,
                                 req.bargedIn,
                             )
+                            val ended = result.endConversation || lastUserWasGoodbye
+                            Log.i(TAG, "Task completed taskId=${taskId.take(8)} status=$finalStatus endConv=${result.endConversation} ended=$ended")
                             publishCurrentSnapshot()
                             updateNotification(currentStatusLabel)
                             req.onCompleted?.invoke(
@@ -432,7 +434,7 @@ class KakiAgentService : Service() {
                                     lastError = "",
                                     taskCompleted = result.taskCompleted,
                                     awaitingUserInput = result.awaitingUserInput,
-                                    lastUserWasGoodbye = lastUserWasGoodbye,
+                                    lastUserWasGoodbye = ended,
                                     source = req.source,
                                 ),
                             )
@@ -680,12 +682,9 @@ class KakiAgentService : Service() {
 
     private fun isGoodbyePhrase(text: String): Boolean {
         val cleaned = text.lowercase().trim(' ', ',', '.', '?', '!')
-        if (cleaned.isEmpty()) return false
-        val endings = listOf(
-            "thanks", "thank you", "stop", "bye", "goodbye", "close",
-            "done", "never mind", "nevermind", "that's all", "thats all", "cancel",
-        )
-        return endings.any { cleaned == it || cleaned.endsWith(" $it") }
+        // Minimal hard-interrupt fallback for offline/error turns; natural dismissals are
+        // classified semantically by the LLM via endConversation / finish_task.end_conversation.
+        return cleaned == "stop" || cleaned == "cancel"
     }
 
     private fun ensureNotificationChannel() {

@@ -33,6 +33,7 @@ data class CognitiveEvaluation(
     val agency: Agency,
     val nextExpectation: ExpectationState,
     val summaryNote: String,
+    val endConversation: Boolean = false,
 )
 
 data class AppraisalState(
@@ -292,8 +293,8 @@ last_prediction_error: total=${fmt(s.lastPredictionError)}, goal=${fmt(s.lastGoa
 drives: valence=${fmt(s.valence)}, arousal=${fmt(s.arousal)}, repair=${fmt(s.repairDrive)}, engage=${fmt(s.engagement)}, curious=${fmt(s.epistemicCuriosity)}, load=${fmt(s.cognitiveLoad)}, coherence=${fmt(s.coherence)}
 policy: $policy
 At the very END of your reply, on a new line, output EXACTLY one compact tag (never mention it in speech):
-<APPRAISAL_JSON>{"gc":0.0,"og":0.0,"oa":0.0,"oc":0.8,"ctrl":0.7,"nov":0.2,"agency":"SELF","ng":0.3,"na":0.6,"nc":0.8,"intent":"short intent","note":"<=12 words"}</APPRAISAL_JSON>
-Keys: gc=goalCongruence[-1..1], og=observedGoalProgress[-1..1], oa=observedAlignment[-1..1], oc=observedContinuity[0..1], ctrl=controllability[0..1], nov=novelty[0..1], agency=SELF|USER|EXTERNAL, ng/na/nc=next expectation for the user's next turn.
+<APPRAISAL_JSON>{"gc":0.0,"og":0.0,"oa":0.0,"oc":0.8,"ctrl":0.7,"nov":0.2,"agency":"SELF","ng":0.3,"na":0.6,"nc":0.8,"intent":"short intent","note":"<=12 words","end":false}</APPRAISAL_JSON>
+Keys: gc=goalCongruence[-1..1], og=observedGoalProgress[-1..1], oa=observedAlignment[-1..1], oc=observedContinuity[0..1], ctrl=controllability[0..1], nov=novelty[0..1], agency=SELF|USER|EXTERNAL, ng/na/nc=next expectation for the user's next turn, end=true ONLY when the user is dismissing you, saying goodbye, telling you to go away/stop/leave them alone, or closing the conversation (any phrasing or language); otherwise false.
 </COGNITIVE_APPRAISAL>
 """.trimIndent()
     }
@@ -332,6 +333,7 @@ Keys: gc=goalCongruence[-1..1], og=observedGoalProgress[-1..1], oa=observedAlign
                         activeIntent = o.optString("intent", "open conversation").take(64),
                     ),
                     summaryNote = o.optString("note", "").take(96),
+                    endConversation = o.optBoolean("end", false),
                 )
             } catch (_: Exception) {
                 null

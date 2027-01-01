@@ -121,6 +121,13 @@ class AppraisalAndTurnTests {
         assertNotNull(eval)
         assertEquals(Agency.SELF, eval!!.agency)
         assertEquals("check logs", eval.nextExpectation.activeIntent)
+        assertFalse(eval.endConversation)
+
+        val dismissRaw = "Alright, catch you later!\n<APPRAISAL_JSON>{\"gc\":0.5,\"og\":0.8,\"oa\":0.9,\"oc\":0.9,\"ctrl\":0.9,\"nov\":0.0,\"agency\":\"USER\",\"ng\":0.0,\"na\":0.5,\"nc\":0.5,\"intent\":\"dismiss\",\"note\":\"user ended chat\",\"end\":true}</APPRAISAL_JSON>"
+        val (dismissSpoken, dismissEval) = AppraisalEngine.parseAndStripAppraisalTrailer(dismissRaw)
+        assertEquals("Alright, catch you later!", dismissSpoken)
+        assertNotNull(dismissEval)
+        assertTrue(dismissEval!!.endConversation)
     }
 
     @Test

@@ -125,13 +125,42 @@ class AgentCoreTests {
     }
 
     @Test
-    fun dualRegisterVoice_selectsEnergeticOnlyWhenEngaged() {
+    fun continuationPolicy_conversationalFarewells_doNotRequireNudge() {
+        assertFalse(
+            AgentContinuationPolicy.needsContinuationNudge(
+                stepText = "Alright, I'll catch you later! Have a great one!",
+                userText = "Nothing much you can go away.",
+                executedToolCount = 0,
+                hasActiveTask = true,
+            ),
+        )
+        assertFalse(
+            AgentContinuationPolicy.needsContinuationNudge(
+                stepText = "I'll be here whenever you need me.",
+                userText = "Thanks, that's all",
+                executedToolCount = 0,
+                hasActiveTask = true,
+            ),
+        )
+        assertFalse(
+            AgentContinuationPolicy.needsContinuationNudge(
+                stepText = "Alright, catching you later!",
+                userText = "Bye",
+                executedToolCount = 0,
+                hasActiveTask = true,
+            ),
+        )
+    }
+
+    @Test
+    fun dualRegisterVoice_usesEnergeticByDefaultAndWarmOnlyForRepairOrGrounded() {
         assertTrue(KokoroTtsEngine.shouldUseEnergeticVoice("engaged"))
         assertTrue(KokoroTtsEngine.shouldUseEnergeticVoice("ENGAGED"))
-        assertFalse(KokoroTtsEngine.shouldUseEnergeticVoice("calm"))
+        assertTrue(KokoroTtsEngine.shouldUseEnergeticVoice("calm"))
+        assertTrue(KokoroTtsEngine.shouldUseEnergeticVoice("curious"))
         assertFalse(KokoroTtsEngine.shouldUseEnergeticVoice("repair"))
+        assertFalse(KokoroTtsEngine.shouldUseEnergeticVoice("REPAIR"))
         assertFalse(KokoroTtsEngine.shouldUseEnergeticVoice("grounded"))
-        assertFalse(KokoroTtsEngine.shouldUseEnergeticVoice("curious"))
     }
 
     @Test

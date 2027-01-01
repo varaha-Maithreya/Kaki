@@ -440,7 +440,8 @@ class KokoroTtsEngine(
         private val INTERNAL_SENTENCE_BREAK = Regex("(?<!\\.)([.!?])\\s+(?!\\.\\.\\.)")
 
         fun shouldUseEnergeticVoice(registerLabel: String): Boolean =
-            registerLabel.equals("engaged", ignoreCase = true)
+            !registerLabel.equals("repair", ignoreCase = true) &&
+                !registerLabel.equals("grounded", ignoreCase = true)
 
         fun prepareTextForRegister(text: String, useEnergetic: Boolean): String {
             if (!useEnergetic || text.isBlank()) return text

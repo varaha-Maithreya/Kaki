@@ -25,6 +25,7 @@ data class DirectReplyResult(
     val taskCompleted: Boolean = true,
     val awaitingUserInput: Boolean = false,
     val toolStepsExecuted: Int = 0,
+    val endConversation: Boolean = false,
 )
 
 /**
@@ -32,12 +33,7 @@ data class DirectReplyResult(
  * narration or an unfinished tool sequence that requires a continuation nudge.
  */
 object AgentContinuationPolicy {
-    private val DEFERRED_PHRASES = listOf(
-        "i'll ",
-        "i\u2019ll ",
-        "i will ",
-        "let me ",
-        "going to ",
+    private val HOLD_PHRASES = listOf(
         "just a moment",
         "hang on",
         "hold on",
@@ -45,6 +41,10 @@ object AgentContinuationPolicy {
         "one sec",
         "one second",
         "be right back",
+    )
+
+    private val DEFERRED_ACTION_REGEX = Regex(
+        """\b(?:i['\u2019]?ll|i will|let me|going to)\s+(?:just\s+|quickly\s+)?(?:check|open|set|send|find|look|search|pull|read|tap|type|swipe|navigate|add|start|run|handle|take|grab|get|play|pause|mute|turn|call|message|reply|email|launch|scroll|close|create|schedule|enable|disable|show|fetch)\b""",
     )
 
     private val PROGRESSIVE_ACTION_REGEX = Regex(
@@ -60,7 +60,8 @@ object AgentContinuationPolicy {
         if (hasActiveTask && executedToolCount > 0) return true
         val normalized = stepText.lowercase().replace(Regex("\\s+"), " ").trim()
         if (normalized.isEmpty()) return false
-        if (DEFERRED_PHRASES.any { normalized.contains(it) }) return true
+        if (HOLD_PHRASES.any { normalized.contains(it) }) return true
+        if (DEFERRED_ACTION_REGEX.containsMatchIn(normalized)) return true
         if (PROGRESSIVE_ACTION_REGEX.containsMatchIn(normalized)) return true
         return false
     }
@@ -190,7 +191,7 @@ object DirectGeminiClient {
                                 onToolStatus = onToolStatus,
                                 onExecuteTool = onExecuteTool,
                                 onStepRecorded = onStepRecorded,
-                                onEmitFinal = { spoken, eval, completed, awaiting ->
+                                onEmitFinal = { spoken, eval, completed, awaiting, endConv ->
                                     val finalEval = eval ?: lastEval
                                     emitFinalSpeech(spoken)
                                     val elapsed = if (firstClauseTime > 0L) {
@@ -206,6 +207,7 @@ object DirectGeminiClient {
                                             taskCompleted = completed,
                                             awaitingUserInput = awaiting,
                                             toolStepsExecuted = totalToolSteps,
+                                            endConversation = endConv,
                                         ),
                                     )
                                 },
@@ -233,7 +235,7 @@ object DirectGeminiClient {
                     onToolStatus = onToolStatus,
                     onExecuteTool = onExecuteTool,
                     onStepRecorded = onStepRecorded,
-                    onEmitFinal = { spoken, eval, completed, awaiting ->
+                    onEmitFinal = { spoken, eval, completed, awaiting, endConv ->
                         val finalEval = eval ?: lastEval
                         emitFinalSpeech(spoken)
                         val elapsed = if (firstClauseTime > 0L) {
@@ -243,7 +245,7 @@ object DirectGeminiClient {
                         }
                         Log.i(
                             TAG,
-                            "Complete spokenLen=${spoken.length} steps=$totalToolSteps completed=$completed awaiting=$awaiting latencyMs=$elapsed",
+                            "Complete spokenLen=${spoken.length} steps=$totalToolSteps completed=$completed awaiting=$awaiting endConv=$endConv latencyMs=$elapsed",
                         )
                         onComplete(
                             DirectReplyResult(
@@ -253,6 +255,7 @@ object DirectGeminiClient {
                                 taskCompleted = completed,
                                 awaitingUserInput = awaiting,
                                 toolStepsExecuted = totalToolSteps,
+                                endConversation = endConv,
                             ),
                         )
                     },
@@ -306,13 +309,14 @@ object DirectGeminiClient {
         onToolStatus: (String) -> Unit,
         onExecuteTool: suspend (name: String, args: JSONObject) -> ToolExecutionResult,
         onStepRecorded: (stepNum: Int, toolName: String, argsSummary: String, ok: Boolean, resultSummary: String) -> Unit,
-        onEmitFinal: (spoken: String, eval: CognitiveEvaluation?, completed: Boolean, awaiting: Boolean) -> Unit,
+        onEmitFinal: (spoken: String, eval: CognitiveEvaluation?, completed: Boolean, awaiting: Boolean, endConversation: Boolean) -> Unit,
     ): Boolean {
         val (stepSpoken, stepEval) = AppraisalEngine.parseAndStripAppraisalTrailer(stepResult.stepRaw)
         if (stepEval != null) onUpdateEval(stepEval)
 
         if (stepResult.pendingCalls.isEmpty()) {
-            val shouldNudge = AgentContinuationPolicy.needsContinuationNudge(
+            val isDismissal = stepEval?.endConversation == true
+            val shouldNudge = !isDismissal && AgentContinuationPolicy.needsContinuationNudge(
                 stepText = stepSpoken,
                 userText = userText,
                 executedToolCount = totalToolSteps,
@@ -336,7 +340,7 @@ object DirectGeminiClient {
                 onToolStatus("Continuing task...")
                 return true
             }
-            onEmitFinal(stepSpoken, stepEval, true, false)
+            onEmitFinal(stepSpoken, stepEval, true, false, isDismissal)
             return false
         }
 
@@ -404,6 +408,7 @@ object DirectGeminiClient {
 
         if (finishCallArgs != null) {
             val needsInput = finishCallArgs.optBoolean("needs_user_input", false)
+            val finishEndConv = finishCallArgs.optBoolean("end_conversation", false)
             val rawQuestion = finishCallArgs.optString("question", "")
             val rawSummary = finishCallArgs.optString("summary", "")
             val (cleanQuestion, qEval) = AppraisalEngine.parseAndStripAppraisalTrailer(rawQuestion)
@@ -417,16 +422,17 @@ object DirectGeminiClient {
                 cleanQuestion.isNotBlank() -> cleanQuestion
                 else -> stepSpoken
             }
+            val shouldEnd = finishEndConv || (finalEval?.endConversation == true)
             stepCount++
             onUpdateToolSteps(stepCount)
             onStepRecorded(
                 stepCount,
                 "finish_task",
-                "needs_input=$needsInput",
+                "needs_input=$needsInput end_conv=$shouldEnd",
                 true,
                 chosenText.take(240),
             )
-            onEmitFinal(chosenText, finalEval, !needsInput, needsInput)
+            onEmitFinal(chosenText, finalEval, !needsInput, needsInput, shouldEnd)
             return false
         }
 
@@ -804,7 +810,8 @@ object DirectGeminiClient {
                 JSONObject()
                     .put("summary", strProp("Concise spoken summary of the verified outcome."))
                     .put("needs_user_input", boolProp("True if blocked waiting for user input or explicit confirmation."))
-                    .put("question", strProp("Concise spoken question to ask when needs_user_input is true.")),
+                    .put("question", strProp("Concise spoken question to ask when needs_user_input is true."))
+                    .put("end_conversation", boolProp("True ONLY if the user is dismissing you, saying goodbye, telling you to go away/stop/leave them alone, or closing the conversation (in any phrasing or language).")),
                 listOf("summary"),
             ),
         )

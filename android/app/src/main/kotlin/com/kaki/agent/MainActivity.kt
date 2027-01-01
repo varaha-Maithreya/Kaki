@@ -719,8 +719,8 @@ class MainActivity : ComponentActivity() {
                         setOrbVisual(OrbMode.IDLE, "Tap mic to speak")
                         return
                     }
-                    lastUserWasGoodbye = isGoodbyePhrase(clean)
-                    followUpListenAfterReply = !lastUserWasGoodbye && voiceFollowUpCount < 8
+                    lastUserWasGoodbye = false
+                    followUpListenAfterReply = voiceFollowUpCount < 8
                     val wasBarge = bargedIn || pendingBargeIn
                     pendingBargeIn = false
                     sendMessage(clean, wasBarge, pauseBeforeSpeakMs)
@@ -732,16 +732,6 @@ class MainActivity : ComponentActivity() {
                 }
             },
         )
-    }
-
-    private fun isGoodbyePhrase(text: String): Boolean {
-        val cleaned = text.lowercase().trim(' ', ',', '.', '?', '!')
-        if (cleaned.isEmpty()) return false
-        val endings = listOf(
-            "thanks", "thank you", "stop", "bye", "goodbye", "close",
-            "done", "never mind", "nevermind", "that's all", "thats all", "cancel",
-        )
-        return endings.any { cleaned == it || cleaned.endsWith(" $it") }
     }
 
     private fun finishListeningEarly() {
@@ -824,9 +814,9 @@ class MainActivity : ComponentActivity() {
                             pendingApprovals = KakiClient.fetchPendingApprovals(prefs.serverUrl)
                         }
                     }
+                    lastUserWasGoodbye = info.lastUserWasGoodbye
                     if (followUpListenAfterReply &&
                         AgentUiBus.appInForeground &&
-                        !lastUserWasGoodbye &&
                         !info.lastUserWasGoodbye &&
                         info.lastError.isEmpty()
                     ) {
